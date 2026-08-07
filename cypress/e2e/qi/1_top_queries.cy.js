@@ -21,6 +21,28 @@ const makeTimestampedBody = (raw) => {
 
 const getRowsFromRaw = (raw) => (raw?.response?.top_queries ?? raw?.top_queries ?? []).slice();
 
+const interceptEnabledMetricSettings = () => {
+  cy.intercept('GET', '**/api/settings*', {
+    statusCode: 200,
+    body: {
+      ok: true,
+      response: {
+        persistent: {
+          search: {
+            insights: {
+              top_queries: {
+                latency: { enabled: 'true', top_n_size: '10', window_size: '1m' },
+                cpu: { enabled: 'true', top_n_size: '10', window_size: '1m' },
+                memory: { enabled: 'true', top_n_size: '10', window_size: '1m' },
+              },
+            },
+          },
+        },
+      },
+    },
+  }).as('settings');
+};
+
 const assertRowCountEquals = (expected) => {
   // Target the main data table (last table on page), not the chart table
   cy.get('.euiBasicTable').last().find('.euiTableRow').should('have.length', expected);
@@ -285,6 +307,7 @@ describe('Query Insights — Dynamic Columns with Intercepted Top Queries (MIXED
       statusCode: 200,
       body: { ok: true, available: true },
     }).as('securityHealth');
+    interceptEnabledMetricSettings();
     cy.intercept('GET', '**/api/top_queries/**', (req) => {
       req.reply({ statusCode: 200, body: makeTimestampedBody(MIXED) });
     }).as('topQueries');
@@ -417,6 +440,7 @@ describe('Query Insights — Dynamic Columns (QUERY ONLY fixture)', () => {
       statusCode: 200,
       body: { ok: true, available: true },
     }).as('securityHealth');
+    interceptEnabledMetricSettings();
     cy.intercept('GET', '**/api/top_queries/**', (req) => {
       req.reply({ statusCode: 200, body: makeTimestampedBody(QUERY_ONLY) });
     }).as('topQueries');
@@ -467,6 +491,7 @@ describe('Query Insights — Dynamic Columns (GROUP ONLY fixture)', () => {
       statusCode: 200,
       body: { ok: true, available: true },
     }).as('securityHealth');
+    interceptEnabledMetricSettings();
     cy.intercept('GET', '**/api/top_queries/**', (req) => {
       req.reply({ statusCode: 200, body: makeTimestampedBody(GROUP_ONLY) });
     }).as('topQueries');
@@ -511,6 +536,7 @@ describe('Query Insights — Stats & Visualizations Panel', () => {
       statusCode: 200,
       body: { ok: true, available: true },
     }).as('securityHealth');
+    interceptEnabledMetricSettings();
     cy.intercept('GET', '**/api/top_queries/**', (req) => {
       req.reply({ statusCode: 200, body: makeTimestampedBody(MIXED) });
     }).as('topQueries');
@@ -697,6 +723,7 @@ describe('Query Insights — DynamicSearchBar', () => {
       statusCode: 200,
       body: { ok: true, available: true },
     }).as('securityHealth');
+    interceptEnabledMetricSettings();
     cy.intercept('GET', '**/api/top_queries/**', (req) => {
       req.reply({ statusCode: 200, body: makeTimestampedBody(MIXED) });
     }).as('topQueries');
@@ -813,6 +840,7 @@ describe('Query Insights — Column Visibility', () => {
       statusCode: 200,
       body: { ok: true, available: true },
     }).as('securityHealth');
+    interceptEnabledMetricSettings();
     cy.intercept('GET', '**/api/top_queries/**', (req) => {
       req.reply({ statusCode: 200, body: makeTimestampedBody(MIXED) });
     }).as('topQueries');
