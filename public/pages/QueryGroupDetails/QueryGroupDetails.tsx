@@ -31,6 +31,8 @@ import { QueryInsightsDataSourceMenu } from '../../components/DataSourcePicker';
 import { getDataSourceFromUrl } from '../../utils/datasource-utils';
 import { formatQueryDisplay } from '../../utils/query-formatter-utils';
 import { getVersionOnce, isVersion35OrHigher } from '../../utils/version-utils';
+import { QueryInsightsAccessDenied } from '../../components/QueryInsightsAccessDenied';
+import { isForbiddenError } from '../../../common/utils/ErrorUtils';
 
 export const QueryGroupDetails = ({
   core,
@@ -53,6 +55,7 @@ export const QueryGroupDetails = ({
 
   const [query, setQuery] = useState<SearchQueryRecord | null>(null);
   const [userInfoSupported, setUserInfoSupported] = useState<boolean>(false);
+  const [accessDenied, setAccessDenied] = useState(false);
   const { dataSource, setDataSource } = useContext(DataSourceContext)!;
 
   const convertTime = (unixTime: number) => {
@@ -64,15 +67,25 @@ export const QueryGroupDetails = ({
   const history = useHistory();
 
   const fetchQueryDetails = async () => {
-    const retrievedQuery = await retrieveQueryById(
-      core,
-      getDataSourceFromUrl().id,
-      from,
-      to,
-      id,
-      verbose
-    );
-    setQuery(retrievedQuery);
+    try {
+      const retrievedQuery = await retrieveQueryById(
+        core,
+        getDataSourceFromUrl().id,
+        from,
+        to,
+        id,
+        verbose
+      );
+      setQuery(retrievedQuery);
+      setAccessDenied(false);
+    } catch (error) {
+      if (isForbiddenError(error)) {
+        setQuery(null);
+        setAccessDenied(true);
+        return;
+      }
+      console.error('Error retrieving query group details:', error);
+    }
   };
 
   useEffect(() => {
@@ -203,64 +216,73 @@ export const QueryGroupDetails = ({
         onSelectedDataSource={fetchQueryDetails}
         dataSourcePickerReadOnly={true}
       />
-      <EuiFlexItem>
-        <QueryGroupAggregateSummary query={query} />
-      </EuiFlexItem>
-      <EuiSpacer size="l" />
-      <EuiSpacer size="l" />
-      <EuiFlexGrid columns={2}>
-        <EuiTitle size="l">
-          <h1>Sample query details</h1>
-        </EuiTitle>
-        <EuiIconTip
-          content="Details for a sample query in the query group. This is the first query encountered in the group."
-          position="right"
-          type="iInCircle"
-          aria-label="Details tooltip"
-        />
-      </EuiFlexGrid>
-      <EuiSpacer size="l" />
-      <EuiFlexItem>
-        <QueryGroupSampleQuerySummary query={query} userInfoSupported={userInfoSupported} />
-        <EuiSpacer size="m" />
-        <EuiFlexGroup>
-          <EuiFlexItem grow={1} style={{ minWidth: 0 }}>
-            <EuiPanel>
-              <EuiFlexGroup alignItems="center" justifyContent="spaceBetween">
-                <EuiFlexItem>
-                  <EuiTitle size="xs">
-                    <h2>Query</h2>
+      {accessDenied ? (
+        <>
+          <EuiSpacer size="m" />
+          <QueryInsightsAccessDenied dataTestSubj="queryGroupDetailsAccessDenied" />
+        </>
+      ) : (
+        <>
+          <EuiFlexItem>
+            <QueryGroupAggregateSummary query={query} />
+          </EuiFlexItem>
+          <EuiSpacer size="l" />
+          <EuiSpacer size="l" />
+          <EuiFlexGrid columns={2}>
+            <EuiTitle size="l">
+              <h1>Sample query details</h1>
+            </EuiTitle>
+            <EuiIconTip
+              content="Details for a sample query in the query group. This is the first query encountered in the group."
+              position="right"
+              type="iInCircle"
+              aria-label="Details tooltip"
+            />
+          </EuiFlexGrid>
+          <EuiSpacer size="l" />
+          <EuiFlexItem>
+            <QueryGroupSampleQuerySummary query={query} userInfoSupported={userInfoSupported} />
+            <EuiSpacer size="m" />
+            <EuiFlexGroup>
+              <EuiFlexItem grow={1} style={{ minWidth: 0 }}>
+                <EuiPanel>
+                  <EuiFlexGroup alignItems="center" justifyContent="spaceBetween">
+                    <EuiFlexItem>
+                      <EuiTitle size="xs">
+                        <h2>Query</h2>
+                      </EuiTitle>
+                    </EuiFlexItem>
+                  </EuiFlexGroup>
+                  <EuiHorizontalRule margin="xs" />
+                  <EuiSpacer size="xs" />
+                  <EuiCodeBlock
+                    language="jsx"
+                    paddingSize="m"
+                    fontSize="s"
+                    overflowHeight={600}
+                    isCopyable
+                  >
+                    {queryDisplay}
+                  </EuiCodeBlock>
+                </EuiPanel>
+              </EuiFlexItem>
+              <EuiFlexItem grow={1} style={{ alignSelf: 'start', minWidth: 0 }}>
+                <EuiPanel data-test-subj="query-group-details-latency-chart">
+                  <EuiTitle size="s">
+                    <h2>Latency</h2>
                   </EuiTitle>
-                </EuiFlexItem>
-              </EuiFlexGroup>
-              <EuiHorizontalRule margin="xs" />
-              <EuiSpacer size="xs" />
-              <EuiCodeBlock
-                language="jsx"
-                paddingSize="m"
-                fontSize="s"
-                overflowHeight={600}
-                isCopyable
-              >
-                {queryDisplay}
-              </EuiCodeBlock>
-            </EuiPanel>
+                  <EuiHorizontalRule margin="xs" />
+                  <ReactECharts
+                    option={chartOptions}
+                    style={{ height: 120, width: '100%' }}
+                    opts={{ renderer: 'svg' }}
+                  />
+                </EuiPanel>
+              </EuiFlexItem>
+            </EuiFlexGroup>
           </EuiFlexItem>
-          <EuiFlexItem grow={1} style={{ alignSelf: 'start', minWidth: 0 }}>
-            <EuiPanel data-test-subj="query-group-details-latency-chart">
-              <EuiTitle size="s">
-                <h2>Latency</h2>
-              </EuiTitle>
-              <EuiHorizontalRule margin="xs" />
-              <ReactECharts
-                option={chartOptions}
-                style={{ height: 120, width: '100%' }}
-                opts={{ renderer: 'svg' }}
-              />
-            </EuiPanel>
-          </EuiFlexItem>
-        </EuiFlexGroup>
-      </EuiFlexItem>
+        </>
+      )}
     </div>
   );
 };
