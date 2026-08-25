@@ -7,7 +7,7 @@ import { AppMountParameters, CoreStart } from 'opensearch-dashboards/public';
 import { DataSourceManagementPluginSetup } from 'src/plugins/data_source_management/public';
 import ReactECharts from 'echarts-for-react';
 import { useHistory, useLocation } from 'react-router-dom';
-import React, { useContext, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   EuiCodeBlock,
   EuiFlexGrid,
@@ -57,6 +57,7 @@ export const QueryGroupDetails = ({
   const [userInfoSupported, setUserInfoSupported] = useState<boolean>(false);
   const [accessDenied, setAccessDenied] = useState(false);
   const { dataSource, setDataSource } = useContext(DataSourceContext)!;
+  const latestQueryRequestId = useRef(0);
 
   const convertTime = (unixTime: number) => {
     const date = new Date(unixTime);
@@ -66,7 +67,8 @@ export const QueryGroupDetails = ({
 
   const history = useHistory();
 
-  const fetchQueryDetails = async () => {
+  const fetchQueryDetails = useCallback(async () => {
+    const requestId = ++latestQueryRequestId.current;
     try {
       const retrievedQuery = await retrieveQueryById(
         core,
@@ -76,9 +78,15 @@ export const QueryGroupDetails = ({
         id,
         verbose
       );
+      if (requestId !== latestQueryRequestId.current) {
+        return;
+      }
       setQuery(retrievedQuery);
       setAccessDenied(false);
     } catch (error) {
+      if (requestId !== latestQueryRequestId.current) {
+        return;
+      }
       if (isForbiddenError(error)) {
         setQuery(null);
         setAccessDenied(true);
@@ -86,13 +94,20 @@ export const QueryGroupDetails = ({
       }
       console.error('Error retrieving query group details:', error);
     }
-  };
+  }, [core, from, id, to, verbose]);
 
   useEffect(() => {
     if (id && from && to && verbose) {
       fetchQueryDetails();
     }
-  }, [id, from, to, verbose]);
+  }, [fetchQueryDetails, from, id, to, verbose]);
+
+  useEffect(
+    () => () => {
+      latestQueryRequestId.current += 1;
+    },
+    []
+  );
 
   useEffect(() => {
     let cancelled = false;
