@@ -6,6 +6,7 @@
 import {
   PPL_ACTION,
   SEARCH_ACTION,
+  finishedPplIndices,
   liveQuerySource,
   pplIndices,
   pplQueryText,
@@ -106,6 +107,26 @@ describe('pplSourceIndices', () => {
       'logs.2024.archive',
       'other',
     ]);
+  });
+});
+
+describe('finishedPplIndices', () => {
+  it('adds the indices of the searches a PPL query ran to the ones its text names', () => {
+    expect(
+      finishedPplIndices('source=logs | join left=a right=b ON a.k = b.k hosts', [
+        { indices: ['logs'] },
+        { indices: ['hosts', 'logs'] },
+      ])
+    ).toEqual(['logs', 'hosts']);
+  });
+
+  it('reads the text alone when no searches are listed', () => {
+    expect(finishedPplIndices('source=logs, metrics | head 5')).toEqual(['logs', 'metrics']);
+    expect(finishedPplIndices('source=logs', [{ indices: undefined as any }])).toEqual(['logs']);
+  });
+
+  it('names what the searches read when the text was cut before its source', () => {
+    expect(finishedPplIndices('', [{ indices: ['logs'] }])).toEqual(['logs']);
   });
 });
 

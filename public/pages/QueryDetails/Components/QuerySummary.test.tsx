@@ -68,15 +68,32 @@ describe('QuerySummary', () => {
     expect(screen.getByText('DEFAULT_WORKLOAD_GROUP')).toBeInTheDocument();
   });
 
-  it("renders a PPL query's WLM group from its searches", () => {
+  it("renders a PPL query's WLM groups from its searches", () => {
+    const search = (wlmGroupId?: string) => ({
+      timestamp: 1,
+      indices: ['logs'],
+      total_shards: 1,
+      latency_millis: 1,
+      cpu_nanos: 1,
+      memory_bytes: 1,
+      failed: false,
+      wlm_group_id: wlmGroupId,
+    });
     render(
       <QuerySummary
-        query={{ ...baseQuery, query_source: 'PPL', wlm_group_id: undefined }}
+        query={{
+          ...baseQuery,
+          query_source: 'PPL',
+          wlm_group_id: undefined,
+          child_searches: {
+            count: 4,
+            searches: [search('analytics'), search(), search('analytics'), search('reporting')],
+          },
+        }}
         wlmSupported={true}
-        searchesWlmGroupId="DEFAULT_WORKLOAD_GROUP"
       />
     );
-    expect(screen.getByText('DEFAULT_WORKLOAD_GROUP')).toBeInTheDocument();
+    expect(screen.getByText('analytics, reporting')).toBeInTheDocument();
   });
 
   it('does not render WLM group when wlmSupported is true but wlm_group_id is absent', () => {
@@ -159,6 +176,29 @@ describe('QuerySummary', () => {
     expect(screen.getByText('Coordinator Node ID')).toBeInTheDocument();
   });
 
+  it("adds the indices a PPL query's searches read to the ones its text names", () => {
+    const { indices: _i, ...rest } = baseQuery;
+    const join = {
+      ...rest,
+      query_source: 'PPL',
+      // The join's right side isn't a source= the text names.
+      source: 'source=logs | join left=a right=b ON a.k = b.k hosts',
+      child_searches: {
+        count: 2,
+        searches: ['logs', 'hosts'].map((index) => ({
+          timestamp: 1,
+          indices: [index],
+          total_shards: 1,
+          latency_millis: 1,
+          cpu_nanos: 1,
+          memory_bytes: 1,
+          failed: false,
+        })),
+      },
+    } as SearchQueryRecord;
+    render(<QuerySummary query={join} />);
+    expect(screen.getByText('logs,hosts')).toBeInTheDocument();
+  });
   it('names an index a PPL self-join reads once', () => {
     const { indices: _i, ...rest } = baseQuery;
     const selfJoin = {
