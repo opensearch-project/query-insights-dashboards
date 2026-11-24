@@ -9,7 +9,7 @@ import { render, screen, waitFor, act, cleanup, fireEvent, within } from '@testi
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { DataSourceContext } from '../TopNQueries/TopNQueries';
 import { InflightQueries } from './InflightQueries';
-import { retrieveLiveQueries, retrieveQueryWithSearches } from '../../../common/utils/QueryUtils';
+import { retrieveLiveQueries } from '../../../common/utils/QueryUtils';
 import { getSecurityPluginStatus } from '../../utils/datasource-utils';
 import {
   getVersionOnce,
@@ -19,7 +19,6 @@ import {
 } from '../../utils/version-utils';
 import stubLiveQueries from '../../../cypress/fixtures/stub_live_queries.json';
 import stubLiveQueriesPpl from '../../../cypress/fixtures/stub_live_queries_ppl.json';
-import { SearchQueryRecord } from '../../../types/types';
 import '@testing-library/jest-dom';
 
 jest.mock('../../../common/utils/QueryUtils');
@@ -2141,10 +2140,11 @@ describe('InflightQueries - PPL queries', () => {
   const PPL_TEXT =
     'source=qibig | join left=a right=b ON a.grp = b.grp qibig | eval z = a.v * b.v | stats sum(z) as c';
 
-  // A PPL query that has finished, as the finished-queries list reports it, and its Top N record.
+  // A PPL query that has finished, as the finished-queries list reports it, with the searches it
+  // ran if any.
   const FINISHED_ID = 'ludTvLmlQpW7fvLIs4agRA:77';
   const TOP_N_ID = 'topn-ppl-1';
-  const withFinishedPpl = {
+  const withFinishedPpl = (childSearches?: unknown) => ({
     ...stubLiveQueriesPpl.between_searches,
     response: {
       ...stubLiveQueriesPpl.between_searches.response,
@@ -2155,7 +2155,6 @@ describe('InflightQueries - PPL queries', () => {
           node_id: 'ludTvLmlQpW7fvLIs4agRA',
           status: 'completed',
           query_source: 'PPL',
-          parent_marker: 'PPL:ludTvLmlQpW7fvLIs4agRA:77',
           source: PPL_TEXT,
           top_n_id: TOP_N_ID,
           // As Query Insights reports it: latency in ms, CPU in ns, memory in bytes.
@@ -2164,21 +2163,22 @@ describe('InflightQueries - PPL queries', () => {
             cpu: { number: 36e9 },
             memory: { number: 4096 },
           },
+          ...(childSearches ? { child_searches: childSearches } : {}),
         },
       ],
     },
-  };
+  });
 
-  const mockSearchesInTopN = (searches: unknown[]) =>
-    (
-      retrieveQueryWithSearches as jest.MockedFunction<typeof retrieveQueryWithSearches>
-    ).mockResolvedValue({
-      query: searches.length > 0 ? ({ id: TOP_N_ID } as SearchQueryRecord) : null,
-      searches: searches as SearchQueryRecord[],
-    });
-
-  // By default, Top N has no record of a query.
-  beforeEach(() => mockSearchesInTopN([]));
+  // A search a finished PPL query ran, as its entry lists it.
+  const childSearch = (timestamp: number, indices: string[], latencyMillis: number, cpuMs = 1) => ({
+    timestamp,
+    indices,
+    total_shards: 1,
+    latency_millis: latencyMillis,
+    cpu_nanos: cpuMs * 1e6,
+    memory_bytes: 1024,
+    failed: false,
+  });
 
   const renderPage = async (payload: unknown) => {
     const core = makeCore();
@@ -2288,8 +2288,6 @@ describe('InflightQueries - PPL queries', () => {
     const code = (title.closest('.euiFlyout') as HTMLElement).querySelector('.euiCodeBlock__code');
     expect(code?.textContent).toBe(PPL_TEXT);
     expect(flyout.getByText('Kill Query')).toBeInTheDocument();
-    // A running query's tasks are live; Top N has none of them yet.
-    expect(retrieveQueryWithSearches).not.toHaveBeenCalled();
   });
 
   it('lists only shard tasks in the flyout of a DSL search', async () => {
@@ -2307,7 +2305,7 @@ describe('InflightQueries - PPL queries', () => {
   });
 
   it('shows a finished PPL query with its text and the indices it read', async () => {
-    await renderPage(withFinishedPpl);
+    await renderPage(withFinishedPpl());
     const row = within(rowOf(FINISHED_ID));
     expect(row.getByText('PPL')).toBeInTheDocument();
     expect(row.getByText('qibig')).toBeInTheDocument();
@@ -2325,95 +2323,60 @@ describe('InflightQueries - PPL queries', () => {
     expect(flyout.queryByText(/Refresh to update/)).not.toBeInTheDocument();
   });
 
-  it('lists the searches a finished PPL query ran, and their shard tasks, from Top N', async () => {
-    const node = 'ludTvLmlQpW7fvLIs4agRA';
-    const task = (action: string, taskId: number, parentTaskId: number, cpuMs: number) => ({
-      action,
-      taskId,
-      parentTaskId,
-      nodeId: node,
-      taskResourceUsage: { cpu_time_in_nanos: cpuMs * 1e6, memory_in_bytes: 1024 },
-    });
-    // Each search's coordinator task is a child of the query's task, 77.
-    mockSearchesInTopN([
-      {
-        id: 'search-1',
-        node_id: node,
-        indices: ['qibig'],
-        measurements: { latency: { number: 120 } },
-        task_resource_usages: [
-          task('indices:data/read/search[phase/query]', 102, 101, 30),
-          task('indices:data/read/search', 101, 77, 2),
+  it('lists the searches a finished PPL query ran from its entry', async () => {
+    await renderPage(
+      withFinishedPpl({
+        count: 2,
+        searches: [
+          childSearch(1640995200100, ['qibig'], 120, 2),
+          // A join's right side, which the text doesn't name with source=.
+          childSearch(1640995200200, ['qibig_right'], 95),
         ],
-      },
-      {
-        id: 'search-2',
-        node_id: node,
-        indices: ['qibig'],
-        measurements: { latency: { number: 95 } },
-        task_resource_usages: [
-          task('indices:data/read/search', 103, 77, 1),
-          task('indices:data/read/search[phase/query]', 104, 103, 20),
-          task('indices:data/read/search[phase/fetch/id]', 105, 103, 3),
-        ],
-      },
-    ]);
-    await renderPage(withFinishedPpl);
+      })
+    );
+    const row = within(rowOf(FINISHED_ID));
+    expect(row.getByText('qibig,qibig_right')).toBeInTheDocument();
 
-    within(rowOf(FINISHED_ID)).getByText(FINISHED_ID).click();
+    row.getByText(FINISHED_ID).click();
     const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
     const flyout = within(title.closest('.euiFlyout') as HTMLElement);
     expect(
-      await flyout.findByText(
-        'This query has finished. Its CPU and memory include the 2 searches it ran.'
-      )
+      flyout.getByText('This query has finished. Its CPU and memory include the 2 searches it ran.')
     ).toBeInTheDocument();
-    expect(retrieveQueryWithSearches).toHaveBeenCalledWith(
-      expect.anything(),
-      'default',
-      expect.any(String),
-      expect.any(String),
-      TOP_N_ID,
-      true
-    );
-
-    const searches = tableUnder(flyout.getByText('Child Search Tasks'));
-    expect(searches.getByText(`${node}:101`)).toBeInTheDocument();
-    expect(searches.getByText(`${node}:103`)).toBeInTheDocument();
+    const searches = tableUnder(flyout.getByText('Searches'));
+    expect(searches.getByText('qibig')).toBeInTheDocument();
+    expect(searches.getByText('qibig_right')).toBeInTheDocument();
     expect(searches.getByText('120')).toBeInTheDocument();
     expect(searches.getByText('2.00')).toBeInTheDocument();
-    expect(searches.queryByText(`${node}:102`)).not.toBeInTheDocument();
-    const shards = tableUnder(flyout.getByText('Shard Tasks'));
-    const shardRow = (id: string) => within(shards.getByText(id).closest('tr') as HTMLElement);
-    expect(shardRow(`${node}:102`).getByText(`${node}:101`)).toBeInTheDocument();
-    expect(shardRow(`${node}:102`).getByText('Query')).toBeInTheDocument();
-    expect(shardRow(`${node}:105`).getByText(`${node}:103`)).toBeInTheDocument();
-    expect(shardRow(`${node}:105`).getByText('Fetch (ID)')).toBeInTheDocument();
-    // The searches' own tasks aren't shard tasks.
-    expect(shards.queryByText('indices:data/read/search')).not.toBeInTheDocument();
+    expect(searches.getAllByText('Completed')).toHaveLength(2);
+    // Their tasks have ended, so there are none to list.
+    expect(flyout.queryByText('Shard Tasks')).not.toBeInTheDocument();
   });
 
-  it('tells when Top N has no record of the searches a finished PPL query ran', async () => {
-    await renderPage(withFinishedPpl);
+  it('says when a finished PPL query ran more searches than its entry lists', async () => {
+    await renderPage(withFinishedPpl({ count: 250, searches: [childSearch(1, ['qibig'], 120)] }));
 
     within(rowOf(FINISHED_ID)).getByText(FINISHED_ID).click();
     const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
     const flyout = within(title.closest('.euiFlyout') as HTMLElement);
-    expect(flyout.getByText('Loading the searches it ran from Top N')).toBeInTheDocument();
-
-    // A query that has just finished may not be in Top N yet, so the flyout asks again.
-    await act(async () => {
-      await jest.advanceTimersByTimeAsync(10000);
-    });
-    expect(retrieveQueryWithSearches).toHaveBeenCalledTimes(3);
     expect(
       flyout.getByText(
-        'This query has finished. Its CPU and memory include the searches it ran. ' +
-          'Top N has no record of them.'
+        'This query has finished. Its CPU and memory include the 250 searches it ran. ' +
+          'The first 1 are listed.'
       )
     ).toBeInTheDocument();
-    expect(flyout.queryByText('Loading the searches it ran from Top N')).not.toBeInTheDocument();
-    expect(flyout.queryByText('Child Search Tasks')).not.toBeInTheDocument();
+  });
+
+  it('says when no searches were recorded for a finished PPL query', async () => {
+    await renderPage(withFinishedPpl());
+
+    within(rowOf(FINISHED_ID)).getByText(FINISHED_ID).click();
+    const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    expect(
+      flyout.getByText('This query has finished. No searches were recorded for it.')
+    ).toBeInTheDocument();
+    expect(flyout.queryByText('Searches')).not.toBeInTheDocument();
   });
 
   it('tells a PPL query between searches has no running search', async () => {

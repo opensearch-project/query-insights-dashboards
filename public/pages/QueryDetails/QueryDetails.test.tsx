@@ -10,16 +10,16 @@ import { MockQueries } from '../../../test/testUtils';
 import '@testing-library/jest-dom';
 import { MemoryRouter, Route } from 'react-router-dom';
 import hash from 'object-hash';
-import { retrieveQueryWithSearches } from '../../../common/utils/QueryUtils';
+import { retrieveQueryById } from '../../../common/utils/QueryUtils';
 import { DataSourceContext } from '../TopNQueries/TopNQueries';
 
 jest.mock('echarts-for-react', () => () => <div data-testid="echarts-mock" />);
 
 jest.mock('../../../common/utils/QueryUtils', () => ({
   // Keep the real getOpaqueId so the mock can't drift from production precedence;
-  // only retrieveQueryWithSearches needs stubbing.
+  // only retrieveQueryById needs stubbing.
   ...jest.requireActual('../../../common/utils/QueryUtils'),
-  retrieveQueryWithSearches: jest.fn(),
+  retrieveQueryById: jest.fn(),
 }));
 
 jest.mock('../../utils/version-utils', () => ({
@@ -55,7 +55,7 @@ const mockQuery = MockQueries()[0];
 describe('QueryDetails component', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    (retrieveQueryWithSearches as jest.Mock).mockResolvedValue({ query: mockQuery, searches: [] });
+    (retrieveQueryById as jest.Mock).mockResolvedValue(mockQuery);
   });
 
   const renderQueryDetails = () => {
@@ -98,7 +98,7 @@ describe('QueryDetails component', () => {
     const { container } = renderQueryDetails();
 
     await waitFor(() => {
-      expect(retrieveQueryWithSearches).toHaveBeenCalled();
+      expect(retrieveQueryById).toHaveBeenCalled();
     });
 
     const sourceSection = getByTestSubj(container, 'query-details-source-section');
@@ -138,7 +138,7 @@ describe('QueryDetails component', () => {
       task_resource_usages: undefined,
       phase_latency_map: undefined,
     };
-    (retrieveQueryWithSearches as jest.Mock).mockResolvedValue({ query: pplQuery, searches: [] });
+    (retrieveQueryById as jest.Mock).mockResolvedValue(pplQuery);
 
     const { container } = renderQueryDetails();
 
@@ -151,31 +151,25 @@ describe('QueryDetails component', () => {
   });
 
   it('lists the searches a PPL query ran', async () => {
-    const pplQuery = {
+    const search = (timestamp: number, index: string, latencyMillis: number, failed = false) => ({
+      timestamp,
+      indices: [index],
+      total_shards: 1,
+      latency_millis: latencyMillis,
+      cpu_nanos: 2e6,
+      memory_bytes: 1024,
+      failed,
+    });
+    (retrieveQueryById as jest.Mock).mockResolvedValue({
       ...mockQuery,
       query_source: 'PPL',
-      parent_marker: 'PPL:node-1:42',
       source: 'source=logs | join left=a right=b ON a.k = b.k [ source=hosts ]',
       indices: undefined,
       task_resource_usages: undefined,
-    };
-    const search = (id: string, index: string, latencyMs: number, failed = false) => ({
-      ...mockQuery,
-      id,
-      query_source: 'DSL',
-      is_child: true,
-      derived_from: 'PPL:node-1:42',
-      indices: [index],
-      failed,
-      measurements: {
-        latency: { number: latencyMs, count: 1, aggregationType: 'NONE' },
-        cpu: { number: 2e6, count: 1, aggregationType: 'NONE' },
-        memory: { number: 1024, count: 1, aggregationType: 'NONE' },
+      child_searches: {
+        count: 2,
+        searches: [search(1000, 'logs', 12), search(2000, 'hosts', 345, true)],
       },
-    });
-    (retrieveQueryWithSearches as jest.Mock).mockResolvedValue({
-      query: pplQuery,
-      searches: [search('search-1', 'logs', 12), search('search-2', 'hosts', 345, true)],
     });
 
     renderQueryDetails();
@@ -183,13 +177,62 @@ describe('QueryDetails component', () => {
     const title = await screen.findByText('Searches (2)');
     const panel = title.closest('[data-test-subj="query-details-searches"]') as HTMLElement;
     expect(panel).not.toBeNull();
+    expect(within(panel).queryByText(/are listed/)).not.toBeInTheDocument();
     const rows = within(panel).getAllByRole('row').slice(1);
     // Slowest first.
     expect(within(rows[0]).getByText('hosts')).toBeInTheDocument();
     expect(within(rows[0]).getByText('345.00 ms')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('2.00 ms')).toBeInTheDocument();
+    expect(within(rows[0]).getByText('1 KB')).toBeInTheDocument();
     expect(within(rows[0]).getByText('Failed')).toBeInTheDocument();
     expect(within(rows[1]).getByText('logs')).toBeInTheDocument();
     expect(within(rows[1]).getByText('Completed')).toBeInTheDocument();
+  });
+
+  it('says when a PPL query ran more searches than its record lists', async () => {
+    (retrieveQueryById as jest.Mock).mockResolvedValue({
+      ...mockQuery,
+      query_source: 'PPL',
+      source: 'source=logs | head 5',
+      indices: undefined,
+      task_resource_usages: undefined,
+      child_searches: {
+        count: 250,
+        searches: [
+          {
+            timestamp: 1000,
+            indices: ['logs'],
+            total_shards: 1,
+            latency_millis: 12,
+            cpu_nanos: 2e6,
+            memory_bytes: 1024,
+            failed: false,
+          },
+        ],
+      },
+    });
+
+    renderQueryDetails();
+
+    const title = await screen.findByText('Searches (250)');
+    const panel = title.closest('[data-test-subj="query-details-searches"]') as HTMLElement;
+    expect(within(panel).getByText(/The first 1 are listed\./)).toBeInTheDocument();
+    expect(within(panel).getAllByRole('row').slice(1)).toHaveLength(1);
+  });
+
+  it('shows a PPL query that ran no searches', async () => {
+    (retrieveQueryById as jest.Mock).mockResolvedValue({
+      ...mockQuery,
+      query_source: 'PPL',
+      source: 'source=missing | head 5',
+      indices: undefined,
+      task_resource_usages: undefined,
+    });
+
+    renderQueryDetails();
+
+    expect(await screen.findByText('Searches (0)')).toBeInTheDocument();
+    expect(screen.getByText('No searches were recorded for this query.')).toBeInTheDocument();
   });
 
   it('shows no Searches table for a search', async () => {
@@ -198,17 +241,12 @@ describe('QueryDetails component', () => {
     expect(container.querySelector('[data-test-subj="query-details-searches"]')).toBeNull();
   });
 
-  it('shows the coordinator task of a search a PPL query ran', async () => {
+  it('shows the coordinator task of a search whose parent is not listed', async () => {
     const [shard, coordinator] = mockQuery.task_resource_usages;
-    (retrieveQueryWithSearches as jest.Mock).mockResolvedValue({
-      query: {
-        ...mockQuery,
-        is_child: true,
-        derived_from: 'PPL:node-1:4242',
-        // A PPL query's search is a child of the query's own task, which isn't listed.
-        task_resource_usages: [shard, { ...coordinator, parentTaskId: 4242 }],
-      },
-      searches: [],
+    // A search a PPL query ran while it wasn't recorded is a child of the query's own task.
+    (retrieveQueryById as jest.Mock).mockResolvedValue({
+      ...mockQuery,
+      task_resource_usages: [shard, { ...coordinator, parentTaskId: 4242 }],
     });
 
     const { container } = renderQueryDetails();
@@ -232,7 +270,7 @@ describe('QueryDetails component', () => {
     const { container } = renderQueryDetails();
 
     await waitFor(() => {
-      expect(retrieveQueryWithSearches).toHaveBeenCalled();
+      expect(retrieveQueryById).toHaveBeenCalled();
     });
 
     const dateElements = container.getElementsByClassName('euiDescriptionList__description');

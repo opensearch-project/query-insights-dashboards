@@ -19,10 +19,8 @@ export interface SearchQueryRecord {
   // 'DSL' for a search; for a query the SQL plugin reports, its language ('PPL'), whose source is
   // the query text. Absent on records from versions before SQL/PPL reporting.
   query_source?: string;
-  // A SQL/PPL query's marker; the searches it ran carry it in derived_from and is_child.
-  parent_marker?: string;
-  derived_from?: string;
-  is_child?: boolean;
+  // For a SQL/PPL query, the searches it ran. Only in verbose responses.
+  child_searches?: ChildSearches;
   labels: Record<string, string>;
   search_type: string;
   indices: string[];
@@ -115,6 +113,24 @@ export interface FinishedSearches {
   count: number;
   cpu_nanos: number;
   memory_bytes: number;
+}
+
+// The searches a SQL/PPL query ran, as its record keeps them: count is all of them, and searches
+// lists the first ones.
+export interface ChildSearches {
+  count: number;
+  searches: ChildSearch[];
+}
+
+export interface ChildSearch {
+  timestamp: number;
+  indices: string[];
+  total_shards: number;
+  latency_millis: number;
+  cpu_nanos: number;
+  memory_bytes: number;
+  failed: boolean;
+  wlm_group_id?: string;
 }
 
 // Finished query record — extends SearchQueryRecord with top_n_id and status

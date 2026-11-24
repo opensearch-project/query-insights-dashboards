@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo } from 'react';
+import React from 'react';
 import {
   EuiButton,
   EuiButtonEmpty,
   EuiCodeBlock,
   EuiDescriptionList,
   EuiBadge,
+  EuiBasicTableColumn,
   EuiFlyout,
   EuiFlyoutBody,
   EuiFlyoutHeader,
@@ -18,13 +19,17 @@ import {
   EuiFlexItem,
   EuiHorizontalRule,
   EuiInMemoryTable,
-  EuiLoadingSpinner,
   EuiPanel,
   EuiSpacer,
   EuiTitle,
 } from '@elastic/eui';
 import { filesize } from 'filesize';
-import { RichLiveQueryRecord, SearchQueryRecord, TaskDetailRecord } from '../../../types/types';
+import {
+  ChildSearch,
+  ChildSearches,
+  RichLiveQueryRecord,
+  TaskDetailRecord,
+} from '../../../types/types';
 import { QUERY_SOURCE_BADGE_COLORS, SEARCH_ACTION } from '../../utils/live-query-utils';
 
 const PanelItem = ({ label, value }: { label: string; value: string | number }) => (
@@ -49,62 +54,6 @@ const formatMem = (bytes: number) => {
   return filesize(bytes, { standard: 'jedec' }) as string;
 };
 
-// The task a finished query's search ran on its coordinator, and the tasks that search ran on
-// shards, as Top N recorded them.
-interface FinishedSearchTask {
-  id: string;
-  task_id: string;
-  node_id: string;
-  indices: string;
-  latency_millis: number;
-  cpu_nanos: number;
-  memory_bytes: number;
-}
-
-interface FinishedShardTask {
-  task_id: string;
-  search_task_id: string;
-  node_id: string;
-  action: string;
-  cpu_nanos: number;
-  memory_bytes: number;
-}
-
-// A search's coordinator task is the one whose parent isn't listed: its parent is the query's own
-// task. The rest are its shard tasks.
-const tasksOfSearches = (searches: SearchQueryRecord[]) => {
-  const searchTasks: FinishedSearchTask[] = [];
-  const shardTasks: FinishedShardTask[] = [];
-  searches.forEach((search) => {
-    const tasks = search.task_resource_usages || [];
-    const listed = new Set(tasks.map((t) => t.taskId));
-    const coordinator = tasks.find((t) => !listed.has(t.parentTaskId));
-    const searchTaskId = coordinator ? `${coordinator.nodeId}:${coordinator.taskId}` : '-';
-    searchTasks.push({
-      id: search.id,
-      task_id: searchTaskId,
-      node_id: coordinator?.nodeId || search.node_id || '-',
-      indices: (search.indices || []).join(', ') || '-',
-      latency_millis: search.measurements?.latency?.number ?? 0,
-      cpu_nanos: coordinator?.taskResourceUsage.cpu_time_in_nanos ?? 0,
-      memory_bytes: coordinator?.taskResourceUsage.memory_in_bytes ?? 0,
-    });
-    tasks
-      .filter((t) => t !== coordinator)
-      .forEach((t) =>
-        shardTasks.push({
-          task_id: `${t.nodeId}:${t.taskId}`,
-          search_task_id: searchTaskId,
-          node_id: t.nodeId,
-          action: t.action,
-          cpu_nanos: t.taskResourceUsage.cpu_time_in_nanos,
-          memory_bytes: t.taskResourceUsage.memory_in_bytes,
-        })
-      );
-  });
-  return { searchTasks, shardTasks };
-};
-
 interface Props {
   task: RichLiveQueryRecord;
   onClose: () => void;
@@ -114,10 +63,8 @@ interface Props {
   // Whether the cluster version supports user info (Username / User Roles / Backend Roles).
   // Gates the user-info panel items so the flyout matches the table's version gate.
   userInfoSupported?: boolean;
-  // The searches a finished PPL query ran, which Top N recorded with their tasks, and whether they
-  // are still loading.
-  finishedSearches?: SearchQueryRecord[];
-  finishedSearchesLoading?: boolean;
+  // The searches a finished PPL query ran, as its finished entry lists them.
+  childSearches?: ChildSearches;
 }
 
 const PHASE_DISPLAY: Record<string, string> = {
@@ -139,8 +86,7 @@ export const TaskDetailFlyout: React.FC<Props> = ({
   onRefresh,
   onKillQuery,
   userInfoSupported = false,
-  finishedSearches,
-  finishedSearchesLoading = false,
+  childSearches,
 }) => {
   const coord = task.coordinator_task;
   const desc = coord?.description || '';
@@ -181,18 +127,21 @@ export const TaskDetailFlyout: React.FC<Props> = ({
   // are listed only while it runs. The ones it has finished are counted apart.
   const searchesSoFar = isPpl && !isFinished ? task.finished_searches : undefined;
 
-  // A finished PPL query's searches no longer run; the flyout lists the tasks Top N recorded.
+  // A finished PPL query's searches no longer run. Its entry counts all of them and lists the first
+  // ones.
   const finishedPpl = isPpl && isFinished;
-  const finishedTasks = useMemo(() => tasksOfSearches(finishedSearches || []), [finishedSearches]);
-  const searchCount = finishedTasks.searchTasks.length;
+  const searchCount = childSearches?.count ?? 0;
+  const listedSearches = childSearches?.searches || [];
   const finishedNote =
     searchCount > 0
       ? `This query has finished. Its CPU and memory include the ${
           searchCount === 1 ? 'search' : `${searchCount.toLocaleString()} searches`
-        } it ran.`
-      : `This query has finished. Its CPU and memory include the searches it ran.${
-          finishedSearches && !finishedSearchesLoading ? ' Top N has no record of them.' : ''
-        }`;
+        } it ran.${
+          listedSearches.length < searchCount
+            ? ` The first ${listedSearches.length.toLocaleString()} are listed.`
+            : ''
+        }`
+      : 'This query has finished. No searches were recorded for it.';
 
   const shardColumns = [
     { field: 'task_id', name: 'Task ID' },
@@ -228,12 +177,19 @@ export const TaskDetailFlyout: React.FC<Props> = ({
     { name: 'Memory (bytes)', render: (t: TaskDetailRecord) => t.memory_bytes },
   ];
 
-  // A finished search also has its latency. Its shard tasks name the search task they ran for,
-  // since Top N doesn't record their shards.
-  const finishedSearchColumns = [
-    { field: 'task_id', name: 'Task ID' },
-    { field: 'node_id', name: 'Node ID', truncateText: true },
-    { field: 'indices', name: 'Indices' },
+  // A finished PPL query's searches, as its entry lists them.
+  const finishedSearchColumns: Array<EuiBasicTableColumn<ChildSearch>> = [
+    {
+      field: 'timestamp',
+      name: 'Start Time',
+      sortable: true,
+      render: (timestamp: number) => convertTime(timestamp),
+    },
+    {
+      field: 'indices',
+      name: 'Indices',
+      render: (names: string[]) => (names || []).join(',') || '-',
+    },
     { field: 'latency_millis', name: 'Latency (ms)', sortable: true },
     {
       field: 'cpu_nanos',
@@ -242,28 +198,11 @@ export const TaskDetailFlyout: React.FC<Props> = ({
       render: (nanos: number) => (nanos / 1e6).toFixed(2),
     },
     { field: 'memory_bytes', name: 'Memory (bytes)', sortable: true },
-  ];
-
-  const finishedShardColumns = [
-    { field: 'task_id', name: 'Task ID' },
-    { field: 'search_task_id', name: 'Search Task ID' },
-    { field: 'node_id', name: 'Node ID', truncateText: true },
     {
-      field: 'action',
-      name: 'Phase',
-      render: (action: string) => {
-        const match = action.match(/\[([^\]]+)\]/);
-        const raw = match ? match[1].replace('phase/', '') : action;
-        return PHASE_DISPLAY[raw] ?? raw;
-      },
+      field: 'failed',
+      name: 'Status',
+      render: (failed: boolean) => (failed ? 'Failed' : 'Completed'),
     },
-    {
-      field: 'cpu_nanos',
-      name: 'CPU Time (ms)',
-      sortable: true,
-      render: (nanos: number) => (nanos / 1e6).toFixed(2),
-    },
-    { field: 'memory_bytes', name: 'Memory (bytes)', sortable: true },
   ];
 
   return (
@@ -467,47 +406,20 @@ export const TaskDetailFlyout: React.FC<Props> = ({
             <>
               <p>{finishedNote}</p>
               <EuiSpacer size="s" />
-              {finishedSearchesLoading && (
-                <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
-                  <EuiFlexItem grow={false}>
-                    <EuiLoadingSpinner size="m" />
-                  </EuiFlexItem>
-                  <EuiFlexItem>
-                    <p>Loading the searches it ran from Top N</p>
-                  </EuiFlexItem>
-                </EuiFlexGroup>
-              )}
-              {!finishedSearchesLoading && searchCount > 0 && (
+              {listedSearches.length > 0 && (
                 <>
                   <EuiTitle size="xs">
-                    <h4>Child Search Tasks</h4>
+                    <h4>Searches</h4>
                   </EuiTitle>
                   <EuiHorizontalRule margin="xs" />
                   <EuiInMemoryTable
-                    tableCaption="Child search tasks"
-                    items={finishedTasks.searchTasks}
+                    tableCaption="Searches this query ran"
+                    items={listedSearches}
                     columns={finishedSearchColumns}
-                    itemId="id"
                     sorting={true}
                     pagination={{ initialPageSize: 10, showPerPageOptions: false }}
                   />
                   <EuiSpacer size="m" />
-                  {finishedTasks.shardTasks.length > 0 && (
-                    <>
-                      <EuiTitle size="xs">
-                        <h4>Shard Tasks</h4>
-                      </EuiTitle>
-                      <EuiHorizontalRule margin="xs" />
-                      <EuiInMemoryTable
-                        tableCaption="Shard tasks"
-                        items={finishedTasks.shardTasks}
-                        columns={finishedShardColumns}
-                        itemId="task_id"
-                        sorting={true}
-                        pagination={{ initialPageSize: 10, showPerPageOptions: false }}
-                      />
-                    </>
-                  )}
                 </>
               )}
             </>
