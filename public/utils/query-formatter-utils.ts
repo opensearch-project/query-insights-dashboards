@@ -21,8 +21,8 @@
 import { SearchQueryRecord } from '../../types/types';
 
 /**
- * Whether a record is a search. A PPL query the SQL plugin reports carries its query text as its
- * source rather than a search body.
+ * Whether a record is a search. A PPL query the SQL plugin reports carries its query text in
+ * query_text, and has no search body in source.
  */
 export const isDslQuery = (query: Pick<SearchQueryRecord, 'query_source'>): boolean =>
   !query.query_source || query.query_source === 'DSL';
@@ -32,7 +32,7 @@ export const formatQueryDisplay = (query: SearchQueryRecord | null): string => {
     return '';
   }
   if (!isDslQuery(query)) {
-    return typeof query.source === 'string' ? query.source : '';
+    return typeof query.query_text === 'string' ? query.query_text : '';
   }
   let parsedSource = query.source;
 

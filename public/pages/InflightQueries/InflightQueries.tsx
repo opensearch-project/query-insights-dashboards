@@ -461,16 +461,14 @@ export const InflightQueries = ({
                 cpu: fq.measurements?.cpu || { number: 0 },
                 memory: fq.measurements?.memory || { number: 0 },
               },
-              // A finished PPL entry's source is its query text, and it names no indices of its
-              // own: they come from the text and the searches it lists, joined as a running PPL
-              // query's are.
+              // A finished PPL entry's text is in query_text. Its indices are the ones its text
+              // names plus those of the searches it lists, joined as a running PPL query's are.
               index:
-                fq.query_source === 'PPL' && typeof fq.source === 'string'
-                  ? finishedPplIndices(fq.source, fq.child_searches?.searches).join(',') || '-'
+                fq.query_source === 'PPL' && typeof fq.query_text === 'string'
+                  ? finishedPplIndices(fq.query_text, fq.child_searches?.searches).join(',') || '-'
                   : fq.indices?.join(', ') || '-',
               query_source: fq.query_source || 'DSL',
-              query_text:
-                fq.query_source === 'PPL' && typeof fq.source === 'string' ? fq.source : undefined,
+              query_text: fq.query_source === 'PPL' ? fq.query_text : undefined,
               search_type: fq.search_type || '-',
               coordinator_node: fq.node_id || '-',
               node_label: fq.node_id || '-',
