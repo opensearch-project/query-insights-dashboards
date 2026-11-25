@@ -187,7 +187,7 @@ describe('formatQueryDisplay', () => {
 
   it('returns a PPL query text as written', () => {
     const text = 'source=logs | where status = 500 | stats count() by host';
-    expect(formatQueryDisplay({ query_source: 'PPL', source: text } as SearchQueryRecord)).toBe(
+    expect(formatQueryDisplay({ query_source: 'PPL', query_text: text } as SearchQueryRecord)).toBe(
       text
     );
   });

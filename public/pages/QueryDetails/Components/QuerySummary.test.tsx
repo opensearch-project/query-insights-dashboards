@@ -161,7 +161,8 @@ describe('QuerySummary', () => {
     const pplQuery = {
       ...rest,
       query_source: 'PPL',
-      source: 'source=logs, metrics | where status = 500',
+      query_text: 'source=logs, metrics | where status = 500',
+      source: undefined,
     } as SearchQueryRecord;
 
     render(<QuerySummary query={pplQuery} />);
@@ -182,7 +183,8 @@ describe('QuerySummary', () => {
       ...rest,
       query_source: 'PPL',
       // The join's right side isn't a source= the text names.
-      source: 'source=logs | join left=a right=b ON a.k = b.k hosts',
+      query_text: 'source=logs | join left=a right=b ON a.k = b.k hosts',
+      source: undefined,
       child_searches: {
         count: 2,
         searches: ['logs', 'hosts'].map((index) => ({
@@ -199,12 +201,25 @@ describe('QuerySummary', () => {
     render(<QuerySummary query={join} />);
     expect(screen.getByText('logs,hosts')).toBeInTheDocument();
   });
+  it("shows the indices a PPL query's record names, which its searches read", () => {
+    const pplQuery = {
+      ...baseQuery,
+      query_source: 'PPL',
+      query_text: 'source=logs | join left=a right=b ON a.k = b.k hosts',
+      source: undefined,
+      indices: ['logs', 'hosts'],
+    } as SearchQueryRecord;
+    render(<QuerySummary query={pplQuery} />);
+    expect(screen.getByText('logs,hosts')).toBeInTheDocument();
+  });
+
   it('names an index a PPL self-join reads once', () => {
     const { indices: _i, ...rest } = baseQuery;
     const selfJoin = {
       ...rest,
       query_source: 'PPL',
-      source: 'source=logs | join left=a right=b ON a.k = b.k [ source=logs ] | stats count()',
+      query_text: 'source=logs | join left=a right=b ON a.k = b.k [ source=logs ] | stats count()',
+      source: undefined,
     } as SearchQueryRecord;
 
     render(<QuerySummary query={selfJoin} />);

@@ -131,7 +131,8 @@ describe('QueryDetails component', () => {
     const pplQuery = {
       ...mockQuery,
       query_source: 'PPL',
-      source: 'source=logs | where status = 500 | stats count() by host',
+      query_text: 'source=logs | where status = 500 | stats count() by host',
+      source: undefined,
       indices: undefined,
       search_type: undefined,
       total_shards: undefined,
@@ -163,7 +164,8 @@ describe('QueryDetails component', () => {
     (retrieveQueryById as jest.Mock).mockResolvedValue({
       ...mockQuery,
       query_source: 'PPL',
-      source: 'source=logs | join left=a right=b ON a.k = b.k [ source=hosts ]',
+      query_text: 'source=logs | join left=a right=b ON a.k = b.k [ source=hosts ]',
+      source: undefined,
       indices: undefined,
       task_resource_usages: undefined,
       child_searches: {
@@ -193,7 +195,8 @@ describe('QueryDetails component', () => {
     (retrieveQueryById as jest.Mock).mockResolvedValue({
       ...mockQuery,
       query_source: 'PPL',
-      source: 'source=logs | head 5',
+      query_text: 'source=logs | head 5',
+      source: undefined,
       indices: undefined,
       task_resource_usages: undefined,
       child_searches: {
@@ -224,7 +227,8 @@ describe('QueryDetails component', () => {
     (retrieveQueryById as jest.Mock).mockResolvedValue({
       ...mockQuery,
       query_source: 'PPL',
-      source: 'source=missing | head 5',
+      query_text: 'source=missing | head 5',
+      source: undefined,
       indices: undefined,
       task_resource_usages: undefined,
     });

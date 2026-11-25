@@ -293,7 +293,7 @@ const QueryDetails = ({
   ];
 
   const queryDisplay = formatQueryDisplay(query);
-  // A PPL query's source is its query text: shown as written, and not a body the profiler can run.
+  // A PPL query's text, in query_text, is shown as written, and isn't a body the profiler can run.
   const isDsl = !query || isDslQuery(query);
   // A SQL/PPL query's record counts every search it ran and lists the first ones.
   const searches = query?.child_searches?.searches || [];

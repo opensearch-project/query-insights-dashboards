@@ -2155,7 +2155,7 @@ describe('InflightQueries - PPL queries', () => {
           node_id: 'ludTvLmlQpW7fvLIs4agRA',
           status: 'completed',
           query_source: 'PPL',
-          source: PPL_TEXT,
+          query_text: PPL_TEXT,
           top_n_id: TOP_N_ID,
           // As Query Insights reports it: latency in ms, CPU in ns, memory in bytes.
           measurements: {

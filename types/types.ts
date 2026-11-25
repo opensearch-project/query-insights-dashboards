@@ -16,9 +16,11 @@ export interface SearchQueryRecord {
   node_id: string;
   source: ISearchSource | string; // source can be ISearchSource object for versions before 3.5 and string for versions after 3.5
   source_truncated: boolean; // if source (as a string) is truncated
-  // 'DSL' for a search; for a query the SQL plugin reports, its language ('PPL'), whose source is
-  // the query text. Absent on records from versions before SQL/PPL reporting.
+  // 'DSL' for a search; for a query the SQL plugin reports, its language ('PPL'). Absent on records
+  // from versions before SQL/PPL reporting.
   query_source?: string;
+  // For a SQL/PPL query, its text, which source_truncated says was cut. Such a record has no source.
+  query_text?: string;
   // For a SQL/PPL query, the searches it ran. Only in verbose responses.
   child_searches?: ChildSearches;
   labels: Record<string, string>;

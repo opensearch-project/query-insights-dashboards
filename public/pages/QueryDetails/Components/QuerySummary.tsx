@@ -90,9 +90,10 @@ const QuerySummary = ({
     backend_roles: backendRoles,
   } = query;
   const appId = getOpaqueId(labels, '');
-  // A PPL query's record names no indices, shard count, search type or workload group: each search
-  // it ran has its own, so the summary leaves out the search type and shard count. Its indices are
-  // the ones its text names plus its searches', and its workload groups are its searches'.
+  // A PPL query's record names the indices its searches read, and their shards and search type,
+  // but no workload group. Its search type and shards describe its searches rather than the query,
+  // so the summary leaves them out. If it ran no search, its indices are the ones its text names.
+  // Its workload groups are its searches'.
   const isPpl = !isDslQuery(query);
   // PPL for a query the SQL plugin reported, else DSL, as in the Top N list.
   const querySource = query.query_source || 'DSL';
@@ -100,8 +101,8 @@ const QuerySummary = ({
   const indexList =
     indices && indices.length > 0
       ? indices.toString()
-      : isPpl && typeof query.source === 'string'
-        ? finishedPplIndices(query.source, searches).join(',')
+      : isPpl && typeof query.query_text === 'string'
+        ? finishedPplIndices(query.query_text, searches).join(',')
         : '';
   const wlmGroupId =
     query.wlm_group_id ||
