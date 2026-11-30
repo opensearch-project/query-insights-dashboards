@@ -434,17 +434,30 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
         params: schema.object({
           taskId: schema.string(),
         }),
+        query: schema.object({
+          dataSourceId: schema.maybe(schema.string()),
+        }),
       },
     },
     async (context, request, response) => {
       try {
-        const esClient = context.core.opensearch.client.asCurrentUser;
         const { taskId } = request.params;
+        const { dataSourceId } = request.query as { dataSourceId?: string };
 
-        const res = await esClient.transport.request({
-          method: 'POST',
-          path: `/_tasks/${taskId}/_cancel`,
-        });
+        let res;
+        if (!dataSourceEnabled || !dataSourceId) {
+          const esClient = context.core.opensearch.client.asCurrentUser;
+          res = await esClient.transport.request({
+            method: 'POST',
+            path: `/_tasks/${taskId}/_cancel`,
+          });
+        } else {
+          const client = context.dataSource.opensearch.legacy.getClient(dataSourceId);
+          res = await client.callAPI('transport.request', {
+            method: 'POST',
+            path: `/_tasks/${taskId}/_cancel`,
+          });
+        }
 
         if (!res) {
           throw new Error('failed');
