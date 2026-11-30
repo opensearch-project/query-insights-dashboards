@@ -23,6 +23,7 @@ import {
   getDataSourceFromUrl,
   getSecurityPluginStatus,
   isDataSourceCompatible,
+  isDataSourceSelectionPending,
   isWLMDataSourceCompatible,
 } from './datasource-utils';
 
@@ -368,5 +369,32 @@ describe('Tests datasource utils', () => {
         'fallback'
       );
     });
+  });
+});
+
+describe('isDataSourceSelectionPending', () => {
+  it('is pending when MDS is enabled, the local cluster is hidden, and no data source is selected', () => {
+    const deps = { dataSourceEnabled: true, hideLocalCluster: true };
+    expect(isDataSourceSelectionPending(deps, undefined)).toBe(true);
+    expect(isDataSourceSelectionPending(deps, '')).toBe(true);
+  });
+
+  it('is not pending once a data source is selected', () => {
+    expect(
+      isDataSourceSelectionPending({ dataSourceEnabled: true, hideLocalCluster: true }, 'ds-1')
+    ).toBe(false);
+  });
+
+  it('is not pending when the local cluster is available (empty id means local cluster)', () => {
+    expect(
+      isDataSourceSelectionPending({ dataSourceEnabled: true, hideLocalCluster: false }, '')
+    ).toBe(false);
+  });
+
+  it('is not pending when MDS is disabled or unavailable', () => {
+    expect(
+      isDataSourceSelectionPending({ dataSourceEnabled: false, hideLocalCluster: true }, '')
+    ).toBe(false);
+    expect(isDataSourceSelectionPending(undefined, '')).toBe(false);
   });
 });

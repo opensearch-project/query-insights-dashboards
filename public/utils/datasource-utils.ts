@@ -32,6 +32,23 @@ export function getDataSourceEnabledUrl(dataSource: DataSourceOption) {
   return url;
 }
 
+/**
+ * Returns true when API calls must wait for a remote data source to be selected.
+ *
+ * With multiple data sources enabled and the local cluster hidden
+ * (`data_source.hideLocalCluster: true`), there is no cluster to fall back to when
+ * no data source is selected yet. Calling the APIs with an empty dataSourceId in
+ * that state fails with a ConnectionPool error, so callers should skip the request
+ * until the picker resolves a data source. When the local cluster is available, an
+ * empty id is valid and means "local cluster".
+ */
+export function isDataSourceSelectionPending(
+  dataSourceDeps: { dataSourceEnabled?: boolean; hideLocalCluster?: boolean } | undefined,
+  dataSourceId: string | undefined
+): boolean {
+  return !!dataSourceDeps?.dataSourceEnabled && !!dataSourceDeps?.hideLocalCluster && !dataSourceId;
+}
+
 export const getDataSourceVersion = async (
   dataSourceId: string | undefined
 ): Promise<string | undefined> => {

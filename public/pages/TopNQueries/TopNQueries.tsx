@@ -47,7 +47,7 @@ import {
   getMergedStringSettings,
   getTimeAndUnitFromString,
 } from '../../../common/utils/MetricUtils';
-import { getDataSourceFromUrl } from '../../utils/datasource-utils';
+import { getDataSourceFromUrl, isDataSourceSelectionPending } from '../../utils/datasource-utils';
 import { sharedDataSourceState } from '../../shared-state';
 
 export const QUERY_INSIGHTS = '/queryInsights';
@@ -116,14 +116,17 @@ const TopNQueries = ({
     const currentSharedState = sharedDataSourceState.getDataSource();
     if (currentSharedState.id || currentSharedState.label !== 'Local cluster') {
       setDataSource(currentSharedState);
-    } else if (dataSource?.id || dataSource?.label !== 'Local cluster') {
+    } else if (dataSource?.id) {
       sharedDataSourceState.setDataSource(dataSource);
     }
 
-    return sharedDataSourceState.subscribe(setDataSource);
+    return sharedDataSourceState.subscribe((newDs) => {
+      if (newDs) setDataSource(newDs);
+    });
   }, []);
 
   const wrappedSetDataSource = (newDataSource: DataSourceOption) => {
+    if (!newDataSource) return;
     setDataSource(newDataSource);
     sharedDataSourceState.setDataSource(newDataSource);
   };
@@ -181,6 +184,7 @@ const TopNQueries = ({
   const [queries, setQueries] = useState<SearchQueryRecord[]>([]);
 
   useEffect(() => {
+    if (isDataSourceSelectionPending(depsStart.dataSource, dataSourceId)) return;
     let isComponentUnmounted = false;
 
     (async () => {
@@ -235,6 +239,7 @@ const TopNQueries = ({
   const retrieveQueries = useCallback(
     async (start: string, end: string) => {
       if (loading) return;
+      if (isDataSourceSelectionPending(depsStart.dataSource, getDataSourceFromUrl().id)) return;
       setLoading(true);
       const nullResponse = { response: { top_queries: [] } };
       const apiParams = {
@@ -328,6 +333,7 @@ const TopNQueries = ({
       newRemoteRepository: string = '',
       newRemotePath: string = ''
     ) => {
+      if (isDataSourceSelectionPending(depsStart.dataSource, getDataSourceFromUrl().id)) return;
       if (get) {
         try {
           // const resp = await core.http.get('/api/settings', {query: {dataSourceId: '738ffbd0-d8de-11ef-9d96-eff1abd421b8'}});
@@ -480,11 +486,11 @@ const TopNQueries = ({
   useEffect(() => {
     onTimeChange({ start: currStart, end: currEnd });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currStart, currEnd]);
+  }, [currStart, currEnd, dataSource]);
 
   useEffect(() => {
     retrieveQueries(currStart, currEnd);
-  }, [latencySettings, cpuSettings, memorySettings, currStart, currEnd, retrieveQueries]);
+  }, [latencySettings, cpuSettings, memorySettings, currStart, currEnd, dataSource, retrieveQueries]);
 
   return (
     <DataSourceContext.Provider value={{ dataSource, setDataSource: wrappedSetDataSource }}>
