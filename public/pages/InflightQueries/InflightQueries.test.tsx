@@ -979,6 +979,80 @@ describe('InflightQueries - additional coverage', () => {
     });
   });
 
+  it('flyout of a finished PPL query lists the searches it ran', async () => {
+    const core = makeCore();
+    const search = (indices: string[]) => ({
+      timestamp: 1640995200000,
+      indices,
+      total_shards: 1,
+      latency_millis: 40,
+      cpu_nanos: 2500000,
+      memory_bytes: 1024,
+      failed: false,
+    });
+    // A finished PPL query as query-insights 3.11+ lists it. It has no source, its text is in
+    // query_text and its searches are in child_searches.
+    mockLiveQueries({
+      ok: true,
+      response: {
+        live_queries: [],
+        finished_queries: [
+          {
+            id: 'ppl-node:42',
+            timestamp: 1640995200000,
+            node_id: 'ppl-node',
+            status: 'completed',
+            indices: ['orders', 'customers'],
+            search_type: 'query_then_fetch',
+            measurements: {
+              latency: { number: 120 },
+              cpu: { number: 5e6 },
+              memory: { number: 8192 },
+            },
+            top_n_id: 'topn-ppl-1',
+            query_source: 'PPL',
+            query_text: 'source=orders | join left=o right=c ON o.id = c.id customers',
+            child_searches: { count: 2, searches: [search(['orders']), search(['customers'])] },
+          },
+        ],
+      },
+    });
+
+    render(
+      withDataSource(
+        <InflightQueries
+          core={core}
+          depsStart={
+            { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
+          }
+          params={{} as any}
+          dataSourceManagement={undefined}
+        />
+      )
+    );
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+
+    await waitFor(
+      () => expect(screen.getAllByText('ppl-node:42').length).toBeGreaterThanOrEqual(1),
+      { timeout: 5000 }
+    );
+
+    screen.getAllByText('ppl-node:42')[0].click();
+
+    await waitFor(() => {
+      expect(screen.getByText('Task ID - ppl-node:42')).toBeInTheDocument();
+      expect(screen.getByText('Child Searches')).toBeInTheDocument();
+      expect(screen.getByText('PPL Query')).toBeInTheDocument();
+    });
+    const flyout = screen.getByRole('dialog');
+    expect(within(flyout).getByText('orders')).toBeInTheDocument();
+    expect(within(flyout).getByText('customers')).toBeInTheDocument();
+    expect(within(flyout).queryByText(/Refresh to update/)).not.toBeInTheDocument();
+  });
+
   it('handles new API format with coordinator_task and start_time', async () => {
     // Search type is hidden by default. Show it so the parsed value can be checked.
     localStorage.setItem(

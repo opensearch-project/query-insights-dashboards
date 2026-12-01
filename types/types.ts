@@ -14,8 +14,10 @@ export interface SearchQueryRecord {
   };
   total_shards: number;
   node_id: string;
-  source: ISearchSource | string; // source can be ISearchSource object for versions before 3.5 and string for versions after 3.5
-  source_truncated: boolean; // if source (as a string) is truncated
+  // source can be ISearchSource object for versions before 3.5 and string for versions after 3.5.
+  // A SQL or PPL record (3.11+) has a null or missing source, and its text is in query_text.
+  source: ISearchSource | string | null;
+  source_truncated: boolean; // if source (as a string), or a SQL or PPL query_text, is truncated
   labels: Record<string, string>;
   search_type: string;
   indices: string[];
@@ -28,6 +30,27 @@ export interface SearchQueryRecord {
   user_roles?: string[];
   backend_roles?: string[];
   failed?: boolean;
+  query_source?: string; // 'DSL', 'SQL' or 'PPL' (3.11+). Missing means DSL.
+  query_text?: string; // the text of a SQL or PPL query
+  child_searches?: ChildSearches; // the searches a SQL or PPL query ran
+}
+
+// A search that a SQL or PPL query ran, as query-insights lists it on the query's record.
+export interface ChildSearch {
+  timestamp: number;
+  indices: string[];
+  total_shards: number;
+  latency_millis: number;
+  cpu_nanos: number;
+  memory_bytes: number;
+  failed: boolean;
+  wlm_group_id?: string;
+}
+
+// count is every search the query ran, and searches holds at most the first 100 of them.
+export interface ChildSearches {
+  count: number;
+  searches: ChildSearch[];
 }
 
 export interface Measurement {

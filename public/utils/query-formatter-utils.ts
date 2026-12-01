@@ -20,9 +20,21 @@
 
 import { SearchQueryRecord } from '../../types/types';
 
+// Whether a record is a DSL search. query-insights sets query_source to 'SQL' or 'PPL' on a SQL or
+// PPL query's record (3.11+), and a record without it is a DSL search.
+export const isDslQuery = (query: SearchQueryRecord | null): boolean =>
+  !query?.query_source || query.query_source === 'DSL';
+
 export const formatQueryDisplay = (query: SearchQueryRecord | null): string => {
   if (!query) {
     return '';
+  }
+  // A SQL or PPL query has no DSL source. Its record carries the query text in query_text and a
+  // null source, which JSON.stringify would show as 'null'. A text cut to the max source length is
+  // marked as a cut DSL source is.
+  if (!isDslQuery(query) || query.source == null) {
+    const text = query.query_text ?? '';
+    return query.source_truncated ? text + '\n...' : text;
   }
   let parsedSource = query.source;
 

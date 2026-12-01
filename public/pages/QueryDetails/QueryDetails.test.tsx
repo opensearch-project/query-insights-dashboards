@@ -143,4 +143,64 @@ describe('QueryDetails component', () => {
 
     expect(container).toMatchSnapshot();
   });
+
+  it('offers Open in Profiler for a DSL record', async () => {
+    renderQueryDetails();
+
+    await waitFor(() => {
+      expect(screen.getByText('Open in Profiler')).toBeInTheDocument();
+    });
+  });
+
+  it('hides Open in Profiler for a truncated DSL source, which cannot be parsed', async () => {
+    (retrieveQueryById as jest.Mock).mockResolvedValue({
+      ...mockQuery,
+      source: '{"query":{"match":{"title":"abc',
+      source_truncated: true,
+    });
+    const { container } = renderQueryDetails();
+
+    await waitFor(() => {
+      const code = getByTestSubj(container, 'query-details-source-section')?.querySelector('code');
+      expect(code?.textContent).toContain('"title":"abc');
+    });
+    expect(screen.queryByText('Open in Profiler')).not.toBeInTheDocument();
+  });
+
+  describe('with a PPL record', () => {
+    // query-insights 3.11+ records a PPL query with a null source, its text in query_text and no
+    // phase latencies.
+    const pplQuery = {
+      ...mockQuery,
+      source: null,
+      query_source: 'PPL',
+      query_text: 'source=logs | where status = 500 | head 5',
+      phase_latency_map: undefined,
+      task_resource_usages: [],
+    };
+
+    beforeEach(() => {
+      (retrieveQueryById as jest.Mock).mockResolvedValue(pplQuery);
+    });
+
+    it('shows the PPL text instead of null', async () => {
+      const { container } = renderQueryDetails();
+
+      await waitFor(() => {
+        expect(screen.getByText('source=logs | where status = 500 | head 5')).toBeInTheDocument();
+      });
+      const sourceSection = getByTestSubj(container, 'query-details-source-section');
+      expect(sourceSection?.querySelector('code')?.textContent).not.toBe('null');
+    });
+
+    it('hides Open in Profiler and the phase latency chart', async () => {
+      const { container } = renderQueryDetails();
+
+      await waitFor(() => {
+        expect(screen.getByText('source=logs | where status = 500 | head 5')).toBeInTheDocument();
+      });
+      expect(screen.queryByText('Open in Profiler')).not.toBeInTheDocument();
+      expect(getByTestSubj(container, 'query-details-latency-chart')).not.toBeInTheDocument();
+    });
+  });
 });

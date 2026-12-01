@@ -29,7 +29,7 @@ import { PageHeader } from '../../components/PageHeader';
 import { QueryInsightsDashboardsPluginStartDependencies } from '../../types';
 import { retrieveQueryById } from '../../../common/utils/QueryUtils';
 import { QueryInsightsDataSourceMenu } from '../../components/DataSourcePicker';
-import { formatQueryDisplay } from '../../utils/query-formatter-utils';
+import { formatQueryDisplay, isDslQuery } from '../../utils/query-formatter-utils';
 import { getDataSourceFromUrl } from '../../utils/datasource-utils';
 import {
   getVersionOnce,
@@ -237,6 +237,9 @@ const QueryDetails = ({
   ];
 
   const queryDisplay = formatQueryDisplay(query);
+  // A SQL or PPL query's text can't be profiled as a search, and its record has no phase latencies.
+  const isDsl = isDslQuery(query);
+  const showLatencyChart = isDsl || !!query?.phase_latency_map;
 
   return (
     <div>
@@ -309,7 +312,7 @@ const QueryDetails = ({
                     <h2>Query</h2>
                   </EuiTitle>
                 </EuiFlexItem>
-                {queryDisplay && !queryDisplay.includes('...truncated') && (
+                {isDsl && queryDisplay && !query?.source_truncated && (
                   <EuiFlexItem grow={false}>
                     <EuiButton
                       size="s"
@@ -345,7 +348,7 @@ const QueryDetails = ({
               <EuiHorizontalRule margin="xs" />
               <EuiSpacer size="xs" />
               <EuiCodeBlock
-                language="jsx"
+                language={isDsl ? 'jsx' : undefined}
                 paddingSize="m"
                 fontSize="s"
                 overflowHeight={600}
@@ -355,19 +358,21 @@ const QueryDetails = ({
               </EuiCodeBlock>
             </EuiPanel>
           </EuiFlexItem>
-          <EuiFlexItem grow={1} style={{ alignSelf: 'start', minWidth: 0 }}>
-            <EuiPanel data-test-subj={'query-details-latency-chart'}>
-              <EuiTitle size="xs">
-                <h2>Latency</h2>
-              </EuiTitle>
-              <EuiHorizontalRule margin="xs" />
-              <ReactECharts
-                option={chartOptions}
-                style={{ height: 120, width: '100%' }}
-                opts={{ renderer: 'svg' }}
-              />
-            </EuiPanel>
-          </EuiFlexItem>
+          {showLatencyChart && (
+            <EuiFlexItem grow={1} style={{ alignSelf: 'start', minWidth: 0 }}>
+              <EuiPanel data-test-subj={'query-details-latency-chart'}>
+                <EuiTitle size="xs">
+                  <h2>Latency</h2>
+                </EuiTitle>
+                <EuiHorizontalRule margin="xs" />
+                <ReactECharts
+                  option={chartOptions}
+                  style={{ height: 120, width: '100%' }}
+                  opts={{ renderer: 'svg' }}
+                />
+              </EuiPanel>
+            </EuiFlexItem>
+          )}
         </EuiFlexGroup>
       </EuiFlexItem>
     </div>

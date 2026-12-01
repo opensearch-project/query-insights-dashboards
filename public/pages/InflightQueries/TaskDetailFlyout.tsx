@@ -23,7 +23,12 @@ import {
   EuiTitle,
 } from '@elastic/eui';
 import { filesize } from 'filesize';
-import { RichLiveQueryRecord, TaskDetailRecord } from '../../../types/types';
+import {
+  ChildSearch,
+  ChildSearches,
+  RichLiveQueryRecord,
+  TaskDetailRecord,
+} from '../../../types/types';
 import { SEARCH_ACTION } from '../../utils/live-query-utils';
 
 const PanelItem = ({ label, value }: { label: string; value: string | number }) => (
@@ -110,6 +115,24 @@ export const TaskDetailFlyout: React.FC<Props> = ({
   const isFinished =
     task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled';
   const endTime = coord ? coord.start_time + coord.running_time_nanos / 1e6 : 0;
+  // A row from the finished queries cache. A live query that is being cancelled is 'cancelled' too,
+  // but it is still running and keeps its coordinator task.
+  const { _finished: isFinishedRow = false, _childSearches } = task as RichLiveQueryRecord & {
+    _finished?: boolean;
+    _childSearches?: ChildSearches;
+  };
+  // A finished SQL or PPL query has no tasks left. Its record lists the searches it ran in
+  // child_searches (3.11+), where searches holds at most the first 100 and count is every one.
+  const childSearches = isFinishedRow ? _childSearches : undefined;
+  const finishedSearches: ChildSearch[] = childSearches?.searches || [];
+  const finishedSearchCount: number = childSearches?.count ?? finishedSearches.length;
+  // A finished query's record has nothing more to show, and only a running query can be refreshed.
+  const noResourcesText = isFinishedRow
+    ? isPpl
+      ? 'No searches were recorded for this query.'
+      : 'No task details were recorded for this query.'
+    : (isPpl ? 'No searches running at this moment.' : 'No active shard tasks at this moment.') +
+      (isFinished ? '' : ' Refresh to update.');
 
   const shardColumns = [
     { field: 'task_id', name: 'Task ID' },
@@ -143,6 +166,15 @@ export const TaskDetailFlyout: React.FC<Props> = ({
     },
     { name: 'CPU Time (ms)', render: (t: TaskDetailRecord) => (t.cpu_nanos / 1e6).toFixed(2) },
     { name: 'Memory (bytes)', render: (t: TaskDetailRecord) => t.memory_bytes },
+  ];
+
+  const finishedSearchColumns = [
+    { name: 'Indices', render: (s: ChildSearch) => s.indices?.join(', ') || '-' },
+    { field: 'total_shards', name: 'Total Shards' },
+    { field: 'latency_millis', name: 'Latency (ms)' },
+    { name: 'CPU Time (ms)', render: (s: ChildSearch) => (s.cpu_nanos / 1e6).toFixed(2) },
+    { field: 'memory_bytes', name: 'Memory (bytes)' },
+    { name: 'Status', render: (s: ChildSearch) => (s.failed ? 'Failed' : 'Completed') },
   ];
 
   return (
@@ -283,6 +315,28 @@ export const TaskDetailFlyout: React.FC<Props> = ({
             </>
           )}
 
+          {finishedSearches.length > 0 && (
+            <>
+              <EuiTitle size="xs">
+                <h4>Child Searches</h4>
+              </EuiTitle>
+              <EuiHorizontalRule margin="xs" />
+              {finishedSearchCount > finishedSearches.length && (
+                <p>
+                  Showing the first {finishedSearches.length} of the {finishedSearchCount} searches
+                  this query ran.
+                </p>
+              )}
+              <EuiInMemoryTable
+                tableCaption="Child searches"
+                items={finishedSearches}
+                columns={finishedSearchColumns}
+                pagination={{ initialPageSize: 10, showPerPageOptions: false }}
+              />
+              <EuiSpacer size="m" />
+            </>
+          )}
+
           {shardTasks.length > 0 && (
             <>
               <EuiTitle size="xs">
@@ -299,13 +353,9 @@ export const TaskDetailFlyout: React.FC<Props> = ({
             </>
           )}
 
-          {task.shard_tasks.length === 0 && !taskResourceUsages?.length && (
-            <p>
-              {isPpl
-                ? 'No searches running at this moment. Refresh to update.'
-                : 'No active shard tasks at this moment. Refresh to update.'}
-            </p>
-          )}
+          {task.shard_tasks.length === 0 &&
+            !taskResourceUsages?.length &&
+            finishedSearches.length === 0 && <p>{noResourcesText}</p>}
 
           {/* Finished query task resource usages (old format) */}
           {taskResourceUsages?.length > 0 && task.shard_tasks.length === 0 && (

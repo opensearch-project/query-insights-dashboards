@@ -1554,6 +1554,8 @@ export const InflightQueries = ({
             _totalShards: (selectedItem as any).total_shards,
             _source: (selectedItem as any).source,
             _taskResourceUsages: (selectedItem as any).task_resource_usages,
+            _childSearches: (selectedItem as any).child_searches,
+            _finished: (selectedItem as any)._finished,
           };
           return (
             <TaskDetailFlyout
