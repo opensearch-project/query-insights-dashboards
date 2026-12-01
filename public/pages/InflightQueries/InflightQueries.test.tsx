@@ -1051,6 +1051,7 @@ describe('InflightQueries - additional coverage', () => {
     expect(within(flyout).getByText('orders')).toBeInTheDocument();
     expect(within(flyout).getByText('customers')).toBeInTheDocument();
     expect(within(flyout).queryByText(/Refresh to update/)).not.toBeInTheDocument();
+    expect(within(flyout).queryByText(/were recorded/)).not.toBeInTheDocument();
   });
 
   it('handles new API format with coordinator_task and start_time', async () => {

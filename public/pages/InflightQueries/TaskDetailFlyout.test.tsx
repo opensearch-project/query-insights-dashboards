@@ -69,6 +69,9 @@ describe('TaskDetailFlyout', () => {
       expect(screen.getByText('Completed')).toBeInTheDocument();
       expect(screen.getByText('Failed')).toBeInTheDocument();
       expect(screen.queryByText(/Refresh to update/)).not.toBeInTheDocument();
+      // The table replaces the empty-state text, and every search the query ran is listed.
+      expect(screen.queryByText(/were recorded/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/^Showing the first/)).not.toBeInTheDocument();
     });
 
     it('notes when the record holds only the first of its searches', () => {
