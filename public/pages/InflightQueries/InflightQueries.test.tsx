@@ -1013,6 +1013,7 @@ describe('InflightQueries - additional coverage', () => {
             query_source: 'PPL',
             query_text: 'source=orders | join left=o right=c ON o.id = c.id customers',
             child_searches: { count: 2, searches: [search(['orders']), search(['customers'])] },
+            source_truncated: true,
           },
         ],
       },
@@ -1052,6 +1053,9 @@ describe('InflightQueries - additional coverage', () => {
     expect(within(flyout).getByText('customers')).toBeInTheDocument();
     expect(within(flyout).queryByText(/Refresh to update/)).not.toBeInTheDocument();
     expect(within(flyout).queryByText(/were recorded/)).not.toBeInTheDocument();
+    expect(flyout.querySelector('code')?.textContent).toBe(
+      'source=orders | join left=o right=c ON o.id = c.id customers\n...'
+    );
   });
 
   it('handles new API format with coordinator_task and start_time', async () => {

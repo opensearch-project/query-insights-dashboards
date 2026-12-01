@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { TaskDetailFlyout } from './TaskDetailFlyout';
 import { RichLiveQueryRecord } from '../../../types/types';
@@ -93,6 +93,37 @@ describe('TaskDetailFlyout', () => {
       expect(screen.queryByText('Refresh')).not.toBeInTheDocument();
     });
 
+    it("shows each search's indices, shards, latency, CPU and memory", () => {
+      renderFlyout({
+        ...finishedPpl,
+        _childSearches: {
+          count: 1,
+          searches: [
+            childSearch(['logs-a', 'logs-b'], {
+              total_shards: 3,
+              latency_millis: 41,
+              cpu_nanos: 2500000,
+              memory_bytes: 1536,
+            }),
+          ],
+        },
+      });
+
+      const table = screen.getByRole('dialog').querySelector('table') as HTMLElement;
+      expect(within(table).getByText('logs-a, logs-b')).toBeInTheDocument();
+      expect(within(table).getByText('3')).toBeInTheDocument();
+      expect(within(table).getByText('41')).toBeInTheDocument();
+      // CPU is reported in nanoseconds and shown in milliseconds.
+      expect(within(table).getByText('2.50')).toBeInTheDocument();
+      expect(within(table).getByText('1536')).toBeInTheDocument();
+    });
+
+    it('marks a PPL text that was cut to the max source length', () => {
+      renderFlyout({ ...finishedPpl, _sourceTruncated: true });
+
+      expect(screen.getByRole('dialog').querySelector('code')?.textContent).toBe(pplText + '\n...');
+    });
+
     it('still shows the PPL text', () => {
       renderFlyout(finishedPpl);
 
@@ -116,6 +147,13 @@ describe('TaskDetailFlyout', () => {
     expect(
       screen.getByText('No active shard tasks at this moment. Refresh to update.')
     ).toBeInTheDocument();
+  });
+
+  it('marks a DSL source that was cut to the max source length', () => {
+    const cut = '{"query":{"match":{"title":"abc';
+    renderFlyout({ status: 'completed', _finished: true, _source: cut, _sourceTruncated: true });
+
+    expect(screen.getByRole('dialog').querySelector('code')?.textContent).toBe(cut + '\n...');
   });
 
   it('does not ask for a refresh on a finished DSL query without task details', () => {

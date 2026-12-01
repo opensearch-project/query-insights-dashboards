@@ -117,10 +117,18 @@ export const TaskDetailFlyout: React.FC<Props> = ({
   const endTime = coord ? coord.start_time + coord.running_time_nanos / 1e6 : 0;
   // A row from the finished queries cache. A live query that is being cancelled is 'cancelled' too,
   // but it is still running and keeps its coordinator task.
-  const { _finished: isFinishedRow = false, _childSearches } = task as RichLiveQueryRecord & {
+  const {
+    _finished: isFinishedRow = false,
+    _childSearches,
+    _sourceTruncated = false,
+  } = task as RichLiveQueryRecord & {
     _finished?: boolean;
     _childSearches?: ChildSearches;
+    _sourceTruncated?: boolean;
   };
+  // A finished query's text or source cut to the max source length is marked as Query Details
+  // marks it.
+  const cutMarker = _sourceTruncated ? '\n...' : '';
   // A finished SQL or PPL query has no tasks left. Its record lists the searches it ran in
   // child_searches (3.11+), where searches holds at most the first 100 and count is every one.
   const childSearches = isFinishedRow ? _childSearches : undefined;
@@ -429,13 +437,13 @@ export const TaskDetailFlyout: React.FC<Props> = ({
                 isCopyable
               >
                 {(() => {
-                  if (isPpl) return String(querySource);
+                  if (isPpl) return String(querySource) + cutMarker;
                   try {
                     if (typeof querySource === 'object')
                       return JSON.stringify(querySource, null, 2);
                     return JSON.stringify(JSON.parse(querySource), null, 2);
                   } catch {
-                    return String(querySource);
+                    return String(querySource) + cutMarker;
                   }
                 })()}
               </EuiCodeBlock>

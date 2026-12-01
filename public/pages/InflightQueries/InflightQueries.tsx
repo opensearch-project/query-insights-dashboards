@@ -1556,6 +1556,7 @@ export const InflightQueries = ({
             _taskResourceUsages: (selectedItem as any).task_resource_usages,
             _childSearches: (selectedItem as any).child_searches,
             _finished: (selectedItem as any)._finished,
+            _sourceTruncated: (selectedItem as any).source_truncated,
           };
           return (
             <TaskDetailFlyout
