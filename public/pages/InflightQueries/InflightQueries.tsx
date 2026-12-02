@@ -1567,6 +1567,7 @@ export const InflightQueries = ({
             _nodeId: (selectedItem as any).node_id || selectedItem.coordinator_node,
             _totalShards: (selectedItem as any).total_shards,
             _source: (selectedItem as any).source,
+            _sourceTruncated: (selectedItem as any).source_truncated === true,
             _taskResourceUsages: (selectedItem as any).task_resource_usages,
             finished_searches: selectedItem.finished_searches,
           };

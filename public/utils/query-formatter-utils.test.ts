@@ -192,6 +192,17 @@ describe('formatQueryDisplay', () => {
     );
   });
 
+  it('marks a PPL query text cut to the max source length, as a cut source is', () => {
+    const text = 'source=logs | where status = 5';
+    expect(
+      formatQueryDisplay({
+        query_source: 'PPL',
+        query_text: text,
+        source_truncated: true,
+      } as SearchQueryRecord)
+    ).toBe(text + '\n...');
+  });
+
   it('treats a record without a query source, or a DSL one, as a search', () => {
     const source = '{"size":5}';
     const expected = JSON.stringify({ size: 5 }, null, 2);

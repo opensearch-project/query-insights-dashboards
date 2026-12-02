@@ -32,7 +32,12 @@ export const formatQueryDisplay = (query: SearchQueryRecord | null): string => {
     return '';
   }
   if (!isDslQuery(query)) {
-    return typeof query.query_text === 'string' ? query.query_text : '';
+    if (typeof query.query_text !== 'string') {
+      return '';
+    }
+    // Text cut to the max source length is marked as a cut source is, so a copy of it isn't taken
+    // for the whole query.
+    return query.source_truncated ? query.query_text + '\n...' : query.query_text;
   }
   let parsedSource = query.source;
 

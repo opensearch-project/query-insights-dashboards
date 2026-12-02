@@ -2144,7 +2144,7 @@ describe('InflightQueries - PPL queries', () => {
   // ran if any.
   const FINISHED_ID = 'ludTvLmlQpW7fvLIs4agRA:77';
   const TOP_N_ID = 'topn-ppl-1';
-  const withFinishedPpl = (childSearches?: unknown) => ({
+  const withFinishedPpl = (childSearches?: unknown, entry: Record<string, unknown> = {}) => ({
     ...stubLiveQueriesPpl.between_searches,
     response: {
       ...stubLiveQueriesPpl.between_searches.response,
@@ -2164,10 +2164,39 @@ describe('InflightQueries - PPL queries', () => {
             memory: { number: 4096 },
           },
           ...(childSearches ? { child_searches: childSearches } : {}),
+          ...entry,
         },
       ],
     },
   });
+
+  // A search that has finished, as the finished-queries list reports it.
+  const SEARCH_ID = 'ludTvLmlQpW7fvLIs4agRA:78';
+  const withFinishedSearch = (entry: Record<string, unknown> = {}) => ({
+    ...stubLiveQueriesPpl.between_searches,
+    response: {
+      ...stubLiveQueriesPpl.between_searches.response,
+      finished_queries: [
+        {
+          id: SEARCH_ID,
+          timestamp: 1640995200000,
+          node_id: 'ludTvLmlQpW7fvLIs4agRA',
+          status: 'completed',
+          indices: ['qibig'],
+          measurements: {
+            latency: { number: 12 },
+            cpu: { number: 1e6 },
+            memory: { number: 1024 },
+          },
+          ...entry,
+        },
+      ],
+    },
+  });
+
+  // The text in a flyout's query panel.
+  const queryCodeOf = (title: HTMLElement) =>
+    (title.closest('.euiFlyout') as HTMLElement).querySelector('.euiCodeBlock__code')?.textContent;
 
   // A search a finished PPL query ran, as its entry lists it.
   const childSearch = (timestamp: number, indices: string[], latencyMillis: number, cpuMs = 1) => ({
@@ -2498,27 +2527,7 @@ describe('InflightQueries - PPL queries', () => {
   });
 
   it('says no task details were recorded for a finished search without them', async () => {
-    const SEARCH_ID = 'ludTvLmlQpW7fvLIs4agRA:78';
-    await renderPage({
-      ...stubLiveQueriesPpl.between_searches,
-      response: {
-        ...stubLiveQueriesPpl.between_searches.response,
-        finished_queries: [
-          {
-            id: SEARCH_ID,
-            timestamp: 1640995200000,
-            node_id: 'ludTvLmlQpW7fvLIs4agRA',
-            status: 'completed',
-            indices: ['qibig'],
-            measurements: {
-              latency: { number: 12 },
-              cpu: { number: 1e6 },
-              memory: { number: 1024 },
-            },
-          },
-        ],
-      },
-    });
+    await renderPage(withFinishedSearch());
 
     within(rowOf(SEARCH_ID)).getByText(SEARCH_ID).click();
 
@@ -2526,6 +2535,25 @@ describe('InflightQueries - PPL queries', () => {
     const flyout = within(title.closest('.euiFlyout') as HTMLElement);
     expect(flyout.getByText('No task details were recorded for this query.')).toBeInTheDocument();
     expect(flyout.queryByText(/Refresh to update/)).not.toBeInTheDocument();
+  });
+
+  it('marks the text of a finished PPL query cut to the max source length', async () => {
+    await renderPage(withFinishedPpl(undefined, { source_truncated: true }));
+
+    within(rowOf(FINISHED_ID)).getByText(FINISHED_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    expect(queryCodeOf(title)).toBe(PPL_TEXT + '\n...');
+  });
+
+  it('marks the source of a finished search cut to the max source length', async () => {
+    const cut = '{"query":{"match":{"title":"abc';
+    await renderPage(withFinishedSearch({ source: cut, source_truncated: true }));
+
+    within(rowOf(SEARCH_ID)).getByText(SEARCH_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${SEARCH_ID}`);
+    expect(queryCodeOf(title)).toBe(cut + '\n...');
   });
 
   it('filters by query source', async () => {
