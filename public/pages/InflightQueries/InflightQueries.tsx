@@ -1534,10 +1534,12 @@ export const InflightQueries = ({
           const flyoutQueries = query?.response?.live_queries || [];
           const selectedItem = flyoutQueries.find((q) => q.id === selectedTaskId);
           if (!selectedItem) return null;
+          // An entry of the finished queries cache, rather than a running query.
+          const finished = (selectedItem as any)._finished === true;
           // Build a RichLiveQueryRecord-compatible object from the row
           const richTask = {
             id: selectedItem.id,
-            status: (selectedItem as any)._finished
+            status: finished
               ? (selectedItem as any)._status || 'completed'
               : selectedItem.is_cancelled
                 ? 'cancelled'
@@ -1555,6 +1557,8 @@ export const InflightQueries = ({
             user_roles: (selectedItem as any).user_roles,
             backend_roles: (selectedItem as any).backend_roles,
             _topNId: (selectedItem as any)._topNId,
+            // A query being cancelled is 'cancelled' too, but it's still running.
+            _finished: finished,
             _querySource: (selectedItem as LiveQueryRow).query_source,
             _queryText: (selectedItem as LiveQueryRow).query_text,
             // Direct fields for finished queries

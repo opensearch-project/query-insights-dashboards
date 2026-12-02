@@ -2450,6 +2450,84 @@ describe('InflightQueries - PPL queries', () => {
     ).toBeInTheDocument();
   });
 
+  // After Kill Query, Live Queries lists the query as cancelled until it stops.
+  const cancelling = <T extends { response: { live_queries: Array<{ id: string }> } }>(
+    payload: T
+  ) => ({
+    ...payload,
+    response: {
+      ...payload.response,
+      live_queries: payload.response.live_queries.map((q) =>
+        q.id === PPL_ID ? { ...q, status: 'cancelled' } : q
+      ),
+    },
+  });
+
+  it('still shows a PPL query as running after Kill Query, until it stops', async () => {
+    await renderPage(withSearchesSoFar(stubLiveQueriesPpl.running_search));
+    within(rowOf(PPL_ID)).getByText(PPL_ID).click();
+    const title = await screen.findByText(`Task ID - ${PPL_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+
+    mockLiveQueries(cancelling(withSearchesSoFar(stubLiveQueriesPpl.running_search)));
+    await act(async () => {
+      flyout.getByText('Kill Query').click();
+      await jest.advanceTimersByTimeAsync(100);
+    });
+
+    await waitFor(() => expect(flyout.getByText('cancelled')).toBeInTheDocument());
+    expect(flyout.queryByText(/This query has finished/)).not.toBeInTheDocument();
+    // The searches it has finished so far, and the one it still runs.
+    expect(finishedSearchesOf(title).getByText('604')).toBeInTheDocument();
+    expect(
+      tableUnder(flyout.getByText('Child Search Tasks')).getByText(SEARCH_TASK_ID)
+    ).toBeTruthy();
+  });
+
+  it('does not ask to refresh a PPL query being cancelled between searches', async () => {
+    await renderPage(cancelling(stubLiveQueriesPpl.between_searches));
+
+    within(rowOf(PPL_ID)).getByText(PPL_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${PPL_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    // A query being cancelled has no Refresh button.
+    expect(flyout.queryByText('Refresh')).not.toBeInTheDocument();
+    expect(flyout.getByText('No searches running at this moment.')).toBeInTheDocument();
+    expect(flyout.queryByText(/This query has finished/)).not.toBeInTheDocument();
+  });
+
+  it('says no task details were recorded for a finished search without them', async () => {
+    const SEARCH_ID = 'ludTvLmlQpW7fvLIs4agRA:78';
+    await renderPage({
+      ...stubLiveQueriesPpl.between_searches,
+      response: {
+        ...stubLiveQueriesPpl.between_searches.response,
+        finished_queries: [
+          {
+            id: SEARCH_ID,
+            timestamp: 1640995200000,
+            node_id: 'ludTvLmlQpW7fvLIs4agRA',
+            status: 'completed',
+            indices: ['qibig'],
+            measurements: {
+              latency: { number: 12 },
+              cpu: { number: 1e6 },
+              memory: { number: 1024 },
+            },
+          },
+        ],
+      },
+    });
+
+    within(rowOf(SEARCH_ID)).getByText(SEARCH_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${SEARCH_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    expect(flyout.getByText('No task details were recorded for this query.')).toBeInTheDocument();
+    expect(flyout.queryByText(/Refresh to update/)).not.toBeInTheDocument();
+  });
+
   it('filters by query source', async () => {
     await renderPage(stubLiveQueriesPpl.running_search);
     expect(rowOf(DSL_ID)).toBeInTheDocument();
