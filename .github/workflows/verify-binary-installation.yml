@@ -27,6 +27,27 @@ jobs:
           echo "PLUGIN_VERSION=$plugin_version" >> $GITHUB_ENV
         shell: bash
 
+      # A new version's binary is published a day or two after the version bump. Until it is, build
+      # the plugin but skip the install steps instead of failing on a binary that does not exist yet.
+      # Only a 404 counts as not published, so any other error still fails the check.
+      - name: Check that the OpenSearch Dashboards binary is published
+        id: binary
+        run: |
+          url="https://ci.opensearch.org/ci/dbc/distribution-build-opensearch-dashboards/${OPENSEARCH_VERSION}/latest/linux/x64/tar/builds/opensearch-dashboards/dist/opensearch-dashboards-min-${OPENSEARCH_VERSION}-linux-x64.tar.gz"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -IL --retry 3 "$url" || true)
+          if [ "$code" = "200" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          elif [ "$code" = "404" ]; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::OpenSearch Dashboards ${OPENSEARCH_VERSION} is not published yet, so the plugin was built but not installed. Re-run this job once the binary is published."
+            echo "OpenSearch Dashboards ${OPENSEARCH_VERSION} is not published yet, so the plugin was built but not installed." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::Checking for the OpenSearch Dashboards ${OPENSEARCH_VERSION} binary returned HTTP $code"
+            exit 1
+          fi
+        shell: bash
+
       - name: Set up JDK
         uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
         with:
@@ -34,6 +55,7 @@ jobs:
           java-version: 21
 
       - name: Download and Start OpenSearch
+        if: steps.binary.outputs.available == 'true'
         run: |
           curl -SLO https://artifacts.opensearch.org/snapshots/core/opensearch/${{ env.OPENSEARCH_VERSION }}-SNAPSHOT/opensearch-min-${{ env.OPENSEARCH_VERSION }}-SNAPSHOT-linux-x64-latest.tar.gz
           tar -xzf opensearch-*.tar.gz && mv opensearch-${{ env.OPENSEARCH_VERSION }}-SNAPSHOT opensearch
@@ -82,23 +104,27 @@ jobs:
         shell: bash
 
       - name: Download OSD min binary
+        if: steps.binary.outputs.available == 'true'
         run: |
-          curl -SLO https://ci.opensearch.org/ci/dbc/distribution-build-opensearch-dashboards/${{ env.OPENSEARCH_VERSION }}/latest/linux/x64/tar/builds/opensearch-dashboards/dist/opensearch-dashboards-min-${{ env.OPENSEARCH_VERSION }}-linux-x64.tar.gz
+          curl -SLO "${{ steps.binary.outputs.url }}"
           tar -xzf opensearch-dashboards-*.tar.gz
           rm -f opensearch-dashboards-*.tar.gz
         shell: bash
 
       - name: Install plugin into binary
+        if: steps.binary.outputs.available == 'true'
         run: |
           ./opensearch-dashboards-${{ env.OPENSEARCH_VERSION }}-linux-x64/bin/opensearch-dashboards-plugin install file:$(pwd)/OpenSearch-Dashboards/plugins/query-insights-dashboards/build/queryInsightsDashboards-${{ env.PLUGIN_VERSION }}.zip
         shell: bash
 
       - name: Start Dashboards
+        if: steps.binary.outputs.available == 'true'
         run: |
           nohup ./opensearch-dashboards-${{ env.OPENSEARCH_VERSION }}-linux-x64/bin/opensearch-dashboards &
         shell: bash
 
       - name: Health check
+        if: steps.binary.outputs.available == 'true'
         run: |
           timeout 300 bash -c 'while [[ "$(curl -k http://localhost:5601/api/status | jq -r '.status.overall.state')" != "green" ]]; do sleep 5; done'
         shell: bash
