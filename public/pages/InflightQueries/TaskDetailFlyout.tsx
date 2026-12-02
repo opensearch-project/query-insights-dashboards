@@ -121,15 +121,27 @@ export const TaskDetailFlyout: React.FC<Props> = ({
 
   const isFinished =
     task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled';
+  // Whether the row is an entry of the finished queries cache. The status can't tell: after Kill
+  // Query, a running query is listed as cancelled until it stops, and until then it keeps its tasks
+  // and can finish more searches.
+  const isFinishedRow = (task as RichLiveQueryRecord & { _finished?: boolean })._finished === true;
   const endTime = coord ? coord.start_time + coord.running_time_nanos / 1e6 : 0;
 
   // A running PPL query runs its searches one at a time, with gaps between them, and a search's tasks
   // are listed only while it runs. The ones it has finished are counted apart.
-  const searchesSoFar = isPpl && !isFinished ? task.finished_searches : undefined;
+  const searchesSoFar = isPpl && !isFinishedRow ? task.finished_searches : undefined;
 
   // A finished PPL query's searches no longer run. Its entry counts all of them and lists the first
   // ones.
-  const finishedPpl = isPpl && isFinished;
+  const finishedPpl = isPpl && isFinishedRow;
+
+  // Only a running query can be refreshed: one being cancelled has no Refresh button, and a
+  // finished one has nothing more to show.
+  const noTasksText = isFinishedRow
+    ? 'No task details were recorded for this query.'
+    : `${isPpl ? 'No searches running at this moment.' : 'No active shard tasks at this moment.'}${
+        isFinished ? '' : ' Refresh to update.'
+      }`;
   const searchCount = childSearches?.count ?? 0;
   const listedSearches = childSearches?.searches || [];
   const finishedNote =
@@ -395,11 +407,7 @@ export const TaskDetailFlyout: React.FC<Props> = ({
           )}
 
           {task.shard_tasks.length === 0 && !taskResourceUsages?.length && !finishedPpl && (
-            <p>
-              {isPpl
-                ? 'No searches running at this moment. Refresh to update.'
-                : 'No active shard tasks at this moment. Refresh to update.'}
-            </p>
+            <p>{noTasksText}</p>
           )}
 
           {finishedPpl && (
