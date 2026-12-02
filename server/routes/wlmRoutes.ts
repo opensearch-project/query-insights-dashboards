@@ -49,9 +49,9 @@ export function defineWlmRoutes(router: IRouter, dataSourceEnabled: boolean) {
         }
         return response.ok({ body: stats });
       } catch (error: any) {
-        context.queryInsights.logger.error(`Failed to fetch WLM stats: ${error.message}`, {
-          error,
-        });
+        // The route context is registered as `wlm_plugin`; `context.queryInsights` is undefined
+        // and threw inside this catch block, masking the original error with a 500.
+        context.wlm_plugin?.logger?.error(`Failed to fetch WLM stats: ${error.message}`, { error });
         return response.customError({
           statusCode: error.statusCode || 500,
           body: {

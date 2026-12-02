@@ -26,7 +26,7 @@ import { Duration } from 'luxon';
 import { filesize } from 'filesize';
 import { RichLiveQueryRecord, TaskDetailRecord, FinishedQueryRecord } from '../../../types/types';
 import { retrieveLiveQueries } from '../../../common/utils/QueryUtils';
-import { API_ENDPOINTS } from '../../../common/utils/apiendpoints';
+import { API_ENDPOINTS, cancelTaskOptions } from '../../../common/utils/apiendpoints';
 import { DataSourceContext, QUERY_INSIGHTS } from '../TopNQueries/TopNQueries';
 import { QueryInsightsDashboardsPluginStartDependencies } from '../../types';
 import { QueryInsightsDataSourceMenu } from '../../components/DataSourcePicker';
@@ -126,7 +126,7 @@ const TaskDetail = ({
   const handleCancel = async () => {
     if (!taskId) return;
     try {
-      await core.http.post(API_ENDPOINTS.CANCEL_TASK(taskId));
+      await core.http.post(API_ENDPOINTS.CANCEL_TASK(taskId), cancelTaskOptions(dataSource?.id));
       fetchTask();
     } catch (e) {
       console.error('Failed to cancel task:', e);

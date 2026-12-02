@@ -39,7 +39,7 @@ import { DataSourceManagementPluginSetup } from 'src/plugins/data_source_managem
 import { useHistory, useLocation } from 'react-router-dom';
 import { LiveSearchQueryResponse } from '../../../types/types';
 import { retrieveLiveQueries } from '../../../common/utils/QueryUtils';
-import { API_ENDPOINTS } from '../../../common/utils/apiendpoints';
+import { API_ENDPOINTS, cancelTaskOptions } from '../../../common/utils/apiendpoints';
 import { TaskDetailFlyout } from './TaskDetailFlyout';
 import {
   DEFAULT_REFRESH_INTERVAL,
@@ -1245,16 +1245,17 @@ export const InflightQueries = ({
                   color="danger"
                   iconType="trash"
                   onClick={async () => {
-                    const httpClient = dataSource?.id
-                      ? depsStart.data.dataSources.get(dataSource.id)
-                      : core.http;
-
                     await Promise.allSettled(
                       selectedItems.map((item) =>
-                        httpClient.post(API_ENDPOINTS.CANCEL_TASK(item.id)).then(
-                          () => ({ status: 'fulfilled', id: item.id }),
-                          (err: any) => ({ status: 'rejected', id: item.id, error: err })
-                        )
+                        core.http
+                          .post(
+                            API_ENDPOINTS.CANCEL_TASK(item.id),
+                            cancelTaskOptions(dataSource?.id)
+                          )
+                          .then(
+                            () => ({ status: 'fulfilled', id: item.id }),
+                            (err: any) => ({ status: 'rejected', id: item.id, error: err })
+                          )
                       )
                     );
                     setSelectedItems([]);
@@ -1470,11 +1471,10 @@ export const InflightQueries = ({
                             item.is_cancelled !== true && !(item as any)._finished,
                           onClick: async (item: any) => {
                             try {
-                              const httpClient = dataSource?.id
-                                ? depsStart.data.dataSources.get(dataSource.id)
-                                : core.http;
-
-                              await httpClient.post(API_ENDPOINTS.CANCEL_TASK(item.id));
+                              await core.http.post(
+                                API_ENDPOINTS.CANCEL_TASK(item.id),
+                                cancelTaskOptions(dataSource?.id)
+                              );
                               await new Promise((r) => setTimeout(r, 300));
                               await fetchLiveQueries();
                             } catch (err) {
@@ -1567,7 +1567,10 @@ export const InflightQueries = ({
                 richTask.status === 'running'
                   ? async () => {
                       try {
-                        await core.http.post(API_ENDPOINTS.CANCEL_TASK(selectedTaskId));
+                        await core.http.post(
+                          API_ENDPOINTS.CANCEL_TASK(selectedTaskId),
+                          cancelTaskOptions(dataSource?.id)
+                        );
                         await fetchLiveQueries();
                       } catch (e) {
                         console.error('Failed to cancel task:', e);
