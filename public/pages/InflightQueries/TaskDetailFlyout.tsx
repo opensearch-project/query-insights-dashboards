@@ -118,6 +118,12 @@ export const TaskDetailFlyout: React.FC<Props> = ({
     : task.shard_tasks;
   const totalShards = (task as any)._totalShards;
   const taskResourceUsages = (task as any)._taskResourceUsages;
+  // A finished entry's text or source cut to the max source length is marked, as Query details
+  // marks it.
+  const cutMarker =
+    (task as RichLiveQueryRecord & { _sourceTruncated?: boolean })._sourceTruncated === true
+      ? '\n...'
+      : '';
 
   const isFinished =
     task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled';
@@ -505,13 +511,13 @@ export const TaskDetailFlyout: React.FC<Props> = ({
                 isCopyable
               >
                 {(() => {
-                  if (isPpl) return String(querySource);
+                  if (isPpl) return String(querySource) + cutMarker;
                   try {
                     if (typeof querySource === 'object')
                       return JSON.stringify(querySource, null, 2);
                     return JSON.stringify(JSON.parse(querySource), null, 2);
                   } catch {
-                    return String(querySource);
+                    return String(querySource) + cutMarker;
                   }
                 })()}
               </EuiCodeBlock>
