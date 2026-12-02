@@ -270,6 +270,35 @@ describe('QueryDetails component', () => {
     expect(await screen.findByText('Open in Profiler')).toBeInTheDocument();
   });
 
+  it('offers no profiler for a search source cut to the max source length', async () => {
+    const cut = '{"query":{"match":{"title":"abc';
+    (retrieveQueryById as jest.Mock).mockResolvedValue({
+      ...mockQuery,
+      source: cut,
+      source_truncated: true,
+    });
+
+    const { container } = renderQueryDetails();
+
+    await waitFor(() => {
+      const code = getByTestSubj(container, 'query-details-source-section')?.querySelector('code');
+      expect(code?.textContent).toBe(cut + '\n...');
+    });
+    expect(screen.queryByText('Open in Profiler')).not.toBeInTheDocument();
+  });
+
+  it('shows no source, and no profiler, for a search sent without a body', async () => {
+    // As Query Insights 3.0 to 3.4 records it.
+    (retrieveQueryById as jest.Mock).mockResolvedValue({ ...mockQuery, source: null });
+
+    const { container } = renderQueryDetails();
+
+    await screen.findByText('Coordinator Task');
+    const code = getByTestSubj(container, 'query-details-source-section')?.querySelector('code');
+    expect(code?.textContent).toBe('');
+    expect(screen.queryByText('Open in Profiler')).not.toBeInTheDocument();
+  });
+
   it('matches snapshot', async () => {
     const { container } = renderQueryDetails();
 
