@@ -8,6 +8,20 @@ export const QueryInsightsPlugin = function (Client, config, components) {
   Client.prototype.queryInsights = components.clientAction.namespaceFactory();
   const queryInsights = Client.prototype.queryInsights.prototype;
 
+  // All top_queries params (type/from/to/id/verbose) are passed as query-string params
+  // rather than baked into the `fmt`. The legacy client appends `spec.params` after a `?`;
+  // if `fmt` already contained a query string this would produce a malformed `...?a=b?c=d`.
+  // Keeping `fmt` a bare path lets the client build one clean query string and, crucially,
+  // omit optional params (e.g. `verbose`, unsupported before OpenSearch 3.1) entirely when
+  // they are not provided.
+  const topQueriesParams = {
+    type: { type: 'string' },
+    from: { type: 'string' },
+    to: { type: 'string' },
+    id: { type: 'string' },
+    verbose: { type: 'boolean' },
+  };
+
   queryInsights.getTopNQueries = ca({
     url: {
       fmt: `/_insights/top_queries`,
@@ -17,139 +31,49 @@ export const QueryInsightsPlugin = function (Client, config, components) {
 
   queryInsights.getTopNQueriesLatency = ca({
     url: {
-      fmt: `/_insights/top_queries?type=latency&from=<%=from%>&to=<%=to%>&verbose=<%=verbose%>`,
-      req: {
-        from: {
-          type: 'string',
-          required: true,
-        },
-        to: {
-          type: 'string',
-          required: true,
-        },
-        verbose: {
-          type: 'boolean',
-          required: true,
-        },
-      },
+      fmt: `/_insights/top_queries`,
     },
+    params: topQueriesParams,
     method: 'GET',
   });
 
   queryInsights.getTopNQueriesCpu = ca({
     url: {
-      fmt: `/_insights/top_queries?type=cpu&from=<%=from%>&to=<%=to%>&verbose=<%=verbose%>`,
-      req: {
-        from: {
-          type: 'string',
-          required: true,
-        },
-        to: {
-          type: 'string',
-          required: true,
-        },
-        verbose: {
-          type: 'boolean',
-          required: true,
-        },
-      },
+      fmt: `/_insights/top_queries`,
     },
+    params: topQueriesParams,
     method: 'GET',
   });
 
   queryInsights.getTopNQueriesMemory = ca({
     url: {
-      fmt: `/_insights/top_queries?type=memory&from=<%=from%>&to=<%=to%>&verbose=<%=verbose%>`,
-      req: {
-        from: {
-          type: 'string',
-          required: true,
-        },
-        to: {
-          type: 'string',
-          required: true,
-        },
-        verbose: {
-          type: 'boolean',
-          required: true,
-        },
-      },
+      fmt: `/_insights/top_queries`,
     },
+    params: topQueriesParams,
     method: 'GET',
   });
 
   queryInsights.getTopNQueriesLatencyForId = ca({
     url: {
-      fmt: `/_insights/top_queries?type=latency&from=<%=from%>&to=<%=to%><% if (id) { %>&id=<%=id%><% } %>&verbose=<%=verbose%>`,
-      req: {
-        from: {
-          type: 'string',
-          required: true,
-        },
-        to: {
-          type: 'string',
-          required: true,
-        },
-        id: {
-          type: 'string',
-          required: true,
-        },
-        verbose: {
-          type: 'boolean',
-          required: true,
-        },
-      },
+      fmt: `/_insights/top_queries`,
     },
+    params: topQueriesParams,
     method: 'GET',
   });
 
   queryInsights.getTopNQueriesCpuForId = ca({
     url: {
-      fmt: `/_insights/top_queries?type=cpu&from=<%=from%>&to=<%=to%><% if (id) { %>&id=<%=id%><% } %>&verbose=<%=verbose%>`,
-      req: {
-        from: {
-          type: 'string',
-          required: true,
-        },
-        to: {
-          type: 'string',
-          required: true,
-        },
-        id: {
-          type: 'string',
-          required: true,
-        },
-        verbose: {
-          type: 'boolean',
-          required: true,
-        },
-      },
+      fmt: `/_insights/top_queries`,
     },
+    params: topQueriesParams,
     method: 'GET',
   });
 
   queryInsights.getTopNQueriesMemoryForId = ca({
     url: {
-      fmt: `/_insights/top_queries?type=memory&from=<%=from%>&to=<%=to%><% if (id) { %>&id=<%=id%><% } %>&verbose=<%=verbose%>`,
-      req: {
-        from: {
-          type: 'string',
-          required: true,
-        },
-        to: {
-          type: 'string',
-          required: true,
-        },
-        id: {
-          type: 'string',
-          required: true,
-        },
-        verbose: {
-          type: 'boolean',
-          required: true,
-        },
-      },
+      fmt: `/_insights/top_queries`,
     },
+    params: topQueriesParams,
     method: 'GET',
   });
 

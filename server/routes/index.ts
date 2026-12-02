@@ -6,6 +6,11 @@
 import { schema } from '@osd/config-schema';
 import { IRouter, Logger } from '../../../../src/core/server';
 import { EXPORTER_TYPE } from '../../common/constants';
+import {
+  buildTopQueriesParams,
+  callWithParamFallback,
+  setSettingsWithFallback,
+} from '../utils/version_compat';
 
 export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger: Logger) {
   router.get(
@@ -68,15 +73,21 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
     },
     async (context, request, response) => {
       try {
-        const { from, to, id, verbose } = request.query;
-        const params = { from, to, id, verbose };
+        const { from, to, id, verbose, dataSourceId } = request.query;
+        const params = buildTopQueriesParams('latency', { from, to, id, verbose });
+        const action =
+          id != null && id !== ''
+            ? 'queryInsights.getTopNQueriesLatencyForId'
+            : 'queryInsights.getTopNQueriesLatency';
         if (!dataSourceEnabled || !request.query?.dataSourceId) {
           const client =
             context.queryInsights_plugin.queryInsightsClient.asScoped(request).callAsCurrentUser;
-          const res =
-            id != null
-              ? await client('queryInsights.getTopNQueriesLatencyForId', params)
-              : await client('queryInsights.getTopNQueriesLatency', params);
+          const res = await callWithParamFallback(
+            (a, p) => client(a, p),
+            action,
+            params,
+            dataSourceId
+          );
           return response.ok({
             body: {
               ok: true,
@@ -87,10 +98,12 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           const client = context.dataSource.opensearch.legacy.getClient(
             request.query?.dataSourceId
           );
-          const res =
-            id != null
-              ? await client.callAPI('queryInsights.getTopNQueriesLatencyForId', params)
-              : await client.callAPI('queryInsights.getTopNQueriesLatency', params);
+          const res = await callWithParamFallback(
+            (a, p) => client.callAPI(a, p),
+            action,
+            params,
+            dataSourceId
+          );
           return response.ok({
             body: {
               ok: true,
@@ -125,16 +138,21 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
     },
     async (context, request, response) => {
       try {
-        const { from, to, id, verbose } = request.query;
-        const params = { from, to, id, verbose };
-
+        const { from, to, id, verbose, dataSourceId } = request.query;
+        const params = buildTopQueriesParams('cpu', { from, to, id, verbose });
+        const action =
+          id != null && id !== ''
+            ? 'queryInsights.getTopNQueriesCpuForId'
+            : 'queryInsights.getTopNQueriesCpu';
         if (!dataSourceEnabled || !request.query?.dataSourceId) {
           const client =
             context.queryInsights_plugin.queryInsightsClient.asScoped(request).callAsCurrentUser;
-          const res =
-            id != null
-              ? await client('queryInsights.getTopNQueriesCpuForId', params)
-              : await client('queryInsights.getTopNQueriesCpu', params);
+          const res = await callWithParamFallback(
+            (a, p) => client(a, p),
+            action,
+            params,
+            dataSourceId
+          );
           return response.ok({
             body: {
               ok: true,
@@ -145,10 +163,12 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           const client = context.dataSource.opensearch.legacy.getClient(
             request.query?.dataSourceId
           );
-          const res =
-            id != null
-              ? await client.callAPI('queryInsights.getTopNQueriesCpuForId', params)
-              : await client.callAPI('queryInsights.getTopNQueriesCpu', params);
+          const res = await callWithParamFallback(
+            (a, p) => client.callAPI(a, p),
+            action,
+            params,
+            dataSourceId
+          );
           return response.ok({
             body: {
               ok: true,
@@ -183,15 +203,21 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
     },
     async (context, request, response) => {
       try {
-        const { from, to, id, verbose } = request.query;
-        const params = { from, to, id, verbose };
+        const { from, to, id, verbose, dataSourceId } = request.query;
+        const params = buildTopQueriesParams('memory', { from, to, id, verbose });
+        const action =
+          id != null && id !== ''
+            ? 'queryInsights.getTopNQueriesMemoryForId'
+            : 'queryInsights.getTopNQueriesMemory';
         if (!dataSourceEnabled || !request.query?.dataSourceId) {
           const client =
             context.queryInsights_plugin.queryInsightsClient.asScoped(request).callAsCurrentUser;
-          const res =
-            id != null
-              ? await client('queryInsights.getTopNQueriesMemoryForId', params)
-              : await client('queryInsights.getTopNQueriesMemory', params);
+          const res = await callWithParamFallback(
+            (a, p) => client(a, p),
+            action,
+            params,
+            dataSourceId
+          );
           return response.ok({
             body: {
               ok: true,
@@ -202,10 +228,12 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           const client = context.dataSource.opensearch.legacy.getClient(
             request.query?.dataSourceId
           );
-          const res =
-            id != null
-              ? await client.callAPI('queryInsights.getTopNQueriesMemoryForId', params)
-              : await client.callAPI('queryInsights.getTopNQueriesMemory', params);
+          const res = await callWithParamFallback(
+            (a, p) => client.callAPI(a, p),
+            action,
+            params,
+            dataSourceId
+          );
           return response.ok({
             body: {
               ok: true,
@@ -327,7 +355,11 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
         if (!dataSourceEnabled || !request.query?.dataSourceId) {
           const client =
             context.queryInsights_plugin.queryInsightsClient.asScoped(request).callAsCurrentUser;
-          const res = await client('queryInsights.setSettings', params);
+          const res = await setSettingsWithFallback(
+            (a, p) => client(a, p),
+            'queryInsights.setSettings',
+            params
+          );
           return response.ok({
             body: {
               ok: true,
@@ -338,7 +370,11 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           const client = context.dataSource.opensearch.legacy.getClient(
             request.query?.dataSourceId
           );
-          const res = await client.callAPI('queryInsights.setSettings', params);
+          const res = await setSettingsWithFallback(
+            (a, p) => client.callAPI(a, p),
+            'queryInsights.setSettings',
+            params
+          );
           return response.ok({
             body: {
               ok: true,
