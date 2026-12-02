@@ -47,6 +47,7 @@ export const DataSourceMenu = React.memo(
     const dataSourceEnabled = !!depsStart.dataSource?.dataSourceEnabled;
 
     const wrapSetDataSourceWithUpdateUrl = (dataSources: DataSourceOption[]) => {
+      if (!dataSources.length || !dataSources[0]) return;
       window.history.replaceState({}, '', getDataSourceEnabledUrl(dataSources[0]).toString());
       setDataSource(dataSources[0]);
       onSelectedDataSource();
@@ -64,6 +65,9 @@ export const DataSourceMenu = React.memo(
           activeOption:
             selectedDataSource?.id || selectedDataSource?.label
               ? [selectedDataSource]
+              : depsStart.dataSource?.hideLocalCluster
+              ? // No local cluster to fall back to; let the picker select the default data source.
+                undefined
               : [{ id: '', label: 'Local cluster' }],
           onSelectedDataSources: wrapSetDataSourceWithUpdateUrl,
           fullWidth: true,
@@ -73,7 +77,7 @@ export const DataSourceMenu = React.memo(
     ) : null;
   },
   (prevProps, newProps) =>
-    prevProps.selectedDataSource.id === newProps.selectedDataSource.id &&
+    prevProps.selectedDataSource?.id === newProps.selectedDataSource?.id &&
     prevProps.dataSourcePickerReadOnly === newProps.dataSourcePickerReadOnly
 );
 

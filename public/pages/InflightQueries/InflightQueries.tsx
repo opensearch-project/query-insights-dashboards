@@ -54,7 +54,11 @@ import {
 import { QueryInsightsDashboardsPluginStartDependencies } from '../../types';
 import { DataSourceContext } from '../TopNQueries/TopNQueries';
 import { QueryInsightsDataSourceMenu } from '../../components/DataSourcePicker';
-import { getSecurityPluginStatus, SecurityPluginStatus } from '../../utils/datasource-utils';
+import {
+  getSecurityPluginStatus,
+  isDataSourceSelectionPending,
+  SecurityPluginStatus,
+} from '../../utils/datasource-utils';
 import {
   getVersionOnce,
   isVersion33OrHigher,
@@ -192,6 +196,7 @@ export const InflightQueries = ({
   }, [core.http, dataSource?.id]);
 
   useEffect(() => {
+    if (isDataSourceSelectionPending(depsStart.dataSource, dataSource?.id)) return;
     let cancelled = false;
 
     setQueryInsightWlmNavigationSupported(false);
@@ -554,6 +559,7 @@ export const InflightQueries = ({
   }, [refreshInterval, fetchActiveWlmGroups, fetchLiveQueries, queryInsightWlmNavigationSupported]);
 
   useEffect(() => {
+    if (isDataSourceSelectionPending(depsStart.dataSource, dataSource?.id)) return;
     void fetchLiveQueriesSafe();
 
     if (!autoRefreshEnabled) return;
@@ -567,6 +573,7 @@ export const InflightQueries = ({
     refreshInterval,
     fetchLiveQueriesSafe,
     queryInsightWlmNavigationSupported,
+    dataSource?.id,
   ]);
 
   const [pagination, setPagination] = useState({ pageIndex: 0 });
