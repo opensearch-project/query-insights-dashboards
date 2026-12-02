@@ -39,6 +39,10 @@ export const formatQueryDisplay = (query: SearchQueryRecord | null): string => {
     // for the whole query.
     return query.source_truncated ? query.query_text + '\n...' : query.query_text;
   }
+  // A search sent without a body has no source on 3.0 to 3.4, which would show as "null".
+  if (query.source == null) {
+    return '';
+  }
   let parsedSource = query.source;
 
   // New format: source is a string

@@ -374,7 +374,8 @@ const QueryDetails = ({
                     <h2>Query</h2>
                   </EuiTitle>
                 </EuiFlexItem>
-                {isDsl && queryDisplay && !queryDisplay.includes('...truncated') && (
+                {/* A cut source isn't a body the profiler can run. */}
+                {isDsl && queryDisplay && !query?.source_truncated && (
                   <EuiFlexItem grow={false}>
                     <EuiButton
                       size="s"

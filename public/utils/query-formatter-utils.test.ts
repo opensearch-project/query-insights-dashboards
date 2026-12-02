@@ -203,6 +203,11 @@ describe('formatQueryDisplay', () => {
     ).toBe(text + '\n...');
   });
 
+  it('shows nothing, not null, for a search sent without a body', () => {
+    expect(formatQueryDisplay({ source: null } as unknown as SearchQueryRecord)).toBe('');
+    expect(formatQueryDisplay({ source: undefined } as unknown as SearchQueryRecord)).toBe('');
+  });
+
   it('treats a record without a query source, or a DSL one, as a search', () => {
     const source = '{"size":5}';
     const expected = JSON.stringify({ size: 5 }, null, 2);
