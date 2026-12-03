@@ -71,7 +71,32 @@ export const isSecurityExceptionError = (error: unknown): boolean =>
   getSecurityExceptionType(error) === 'security_exception' ||
   getErrorMessages(error).some((message) => message.includes('[security_exception]'));
 
+const CLUSTER_BLOCK_EXCEPTION = 'cluster_block_exception';
+
+const getErrorTypes = (container: unknown): unknown[] => {
+  const error = getProperty(container, 'error');
+  const rootCause = getProperty(error, 'root_cause');
+  return [
+    getProperty(container, 'type'),
+    getProperty(error, 'type'),
+    ...(Array.isArray(rootCause) ? rootCause.map((cause) => getProperty(cause, 'type')) : []),
+  ];
+};
+
+// OpenSearch also returns 403 for cluster blocks, such as cluster.blocks.read_only, which are not
+// permission errors. In the browser only the passed-through block message is available.
+const isClusterBlockError = (error: unknown): boolean =>
+  !isSecurityExceptionError(error) &&
+  (getErrorContainers(error).some((container) =>
+    getErrorTypes(container).includes(CLUSTER_BLOCK_EXCEPTION)
+  ) ||
+    getErrorMessages(error).some(
+      (message) =>
+        message.includes(CLUSTER_BLOCK_EXCEPTION) || message.includes('blocked by: [FORBIDDEN/')
+    ));
+
 export const isForbiddenError = (error: unknown): boolean => {
+  if (isClusterBlockError(error)) return false;
   const statusCode = getErrorStatusCode(error);
   return statusCode === undefined ? isSecurityExceptionError(error) : statusCode === 403;
 };

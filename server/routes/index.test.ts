@@ -554,6 +554,90 @@ describe('data source top queries authentication errors', () => {
   });
 });
 
+describe('settings update cluster blocks', () => {
+  const loggerError = jest.fn();
+  const logger = { error: loggerError } as unknown as Logger;
+  const blockReason = 'blocked by: [FORBIDDEN/6/cluster read-only (api)];';
+  const clusterBlockBody = createErrorBody('cluster_block_exception', blockReason, 403);
+  const updateQuery = { metric: 'latency', enabled: true, top_n_size: '10', window_size: '5m' };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('passes a local-cluster block through with its 403 status', async () => {
+    const { handlers, router } = createRouter();
+    const localCall = jest.fn().mockRejectedValue(createLegacyError(403, clusterBlockBody));
+    const context = createContext(localCall, jest.fn());
+    const response = createResponse();
+    defineRoutes(router, false, logger);
+
+    await handlers['PUT /api/update_settings'](context, { query: updateQuery }, response);
+
+    expect(response.customError).toHaveBeenCalledWith({
+      statusCode: 403,
+      body: {
+        message: `[cluster_block_exception] ${blockReason}`,
+      },
+    });
+    expect(loggerError).toHaveBeenCalledWith(
+      `Unable to update Query Insights settings: [cluster_block_exception] ${blockReason}`
+    );
+  });
+
+  it('passes a data-source block through with its 403 status', async () => {
+    const { handlers, router } = createRouter();
+    const dataSourceCall = jest
+      .fn()
+      .mockRejectedValue(createLegacyDataSourceError(403, clusterBlockBody));
+    const context = createContext(jest.fn(), dataSourceCall);
+    const response = createResponse();
+    defineRoutes(router, true, logger);
+
+    await handlers['PUT /api/update_settings'](
+      context,
+      { query: { ...updateQuery, dataSourceId: 'data-source-id' } },
+      response
+    );
+
+    expect(response.customError).toHaveBeenCalledWith({
+      statusCode: 403,
+      body: {
+        message: `Data Source Error: [cluster_block_exception] ${blockReason}`,
+      },
+    });
+  });
+
+  it('still reports a missing settings permission as access denied', async () => {
+    const { handlers, router } = createRouter();
+    const localCall = jest
+      .fn()
+      .mockRejectedValue(
+        createLegacyError(
+          403,
+          createErrorBody(
+            'security_exception',
+            'no permissions for [cluster:admin/settings/update] and User [name=alice, backend_roles=[], requestedTenant=null]',
+            403
+          )
+        )
+      );
+    const context = createContext(localCall, jest.fn());
+    const response = createResponse();
+    defineRoutes(router, false, logger);
+
+    await handlers['PUT /api/update_settings'](context, { query: updateQuery }, response);
+
+    expect(response.customError).toHaveBeenCalledWith({
+      statusCode: 403,
+      body: {
+        message: QUERY_INSIGHTS_SETTINGS_UPDATE_DENIED_TITLE,
+      },
+    });
+    expect(JSON.stringify(loggerError.mock.calls)).not.toContain('alice');
+  });
+});
+
 const registerSecurityHealthRoute = (dataSourceEnabled: boolean) => {
   const { handlers, router } = createRouter();
   defineRoutes(router, dataSourceEnabled, {} as Logger);

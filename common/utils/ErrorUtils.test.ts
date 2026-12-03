@@ -3,12 +3,43 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ApiResponse, errors } from '@opensearch-project/opensearch';
+import { HttpFetchError } from '../../../../src/core/public/http/http_fetch_error';
 import {
   getErrorStatusCode,
   isFailedResponse,
   isForbiddenError,
   isSecurityExceptionError,
 } from './ErrorUtils';
+
+const createErrorBody = (type: string, reason: string, status: number) => ({
+  error: {
+    root_cause: [{ type, reason }],
+    type,
+    reason,
+  },
+  status,
+});
+
+// What the opensearch-js client rejects with on the server.
+const createResponseError = (statusCode: number, body: unknown) =>
+  new errors.ResponseError({
+    body: body as ApiResponse['body'],
+    statusCode,
+    headers: {},
+    warnings: null,
+    meta: {} as ApiResponse['meta'],
+  });
+
+// What core.http rejects with in the browser when a route returns an error response.
+const createHttpFetchError = (statusCode: number, statusText: string, body?: unknown) =>
+  new HttpFetchError(
+    statusText,
+    'Error',
+    {} as Request,
+    { status: statusCode, statusText } as Response,
+    body
+  );
 
 describe('ErrorUtils', () => {
   it.each([
@@ -86,6 +117,109 @@ describe('ErrorUtils', () => {
 
   it('does not classify an unrelated error as forbidden', () => {
     expect(isForbiddenError(new Error('Service unavailable'))).toBe(false);
+  });
+
+  describe('cluster blocks', () => {
+    const readOnlyReason = 'blocked by: [FORBIDDEN/6/cluster read-only (api)];';
+    const readOnlyAllowDeleteReason =
+      'blocked by: [FORBIDDEN/13/cluster read-only / allow delete (api)];';
+
+    it.each([
+      [
+        'a legacy client error',
+        {
+          statusCode: 403,
+          message: `[cluster_block_exception] ${readOnlyReason}`,
+          body: createErrorBody('cluster_block_exception', readOnlyReason, 403),
+        },
+      ],
+      [
+        'an opensearch-js response error',
+        createResponseError(
+          403,
+          createErrorBody('cluster_block_exception', readOnlyAllowDeleteReason, 403)
+        ),
+      ],
+      [
+        'a block in the root cause',
+        {
+          statusCode: 403,
+          body: {
+            error: {
+              root_cause: [{ type: 'cluster_block_exception', reason: readOnlyReason }],
+              type: 'exception',
+              reason: 'failed to update settings',
+            },
+          },
+        },
+      ],
+      [
+        'a data source error message',
+        {
+          statusCode: 403,
+          message: `Data Source Error: [cluster_block_exception] ${readOnlyAllowDeleteReason}`,
+        },
+      ],
+      [
+        "the server's response with a passed-through block message",
+        createHttpFetchError(403, 'Forbidden', {
+          statusCode: 403,
+          error: 'Forbidden',
+          message: `[cluster_block_exception] ${readOnlyReason}`,
+        }),
+      ],
+      [
+        "the server's response with only the block reason",
+        createHttpFetchError(403, 'Forbidden', {
+          statusCode: 403,
+          error: 'Forbidden',
+          message: readOnlyReason,
+        }),
+      ],
+    ])('does not classify %s as forbidden', (_description, error) => {
+      expect(isForbiddenError(error)).toBe(false);
+    });
+
+    it.each([
+      [
+        'a security exception',
+        createResponseError(
+          403,
+          createErrorBody(
+            'security_exception',
+            'no permissions for [cluster:admin/settings/update] and User [name=alice, backend_roles=[], requestedTenant=null]',
+            403
+          )
+        ),
+      ],
+      [
+        'an AWS authorization error',
+        createResponseError(403, {
+          Message:
+            'User: arn:aws:iam::123456789012:user/example is not authorized to perform: es:ESHttpPut',
+        }),
+      ],
+      ['a bare 403 response error', createResponseError(403, undefined)],
+      ['a bare 403 response in the browser', createHttpFetchError(403, 'Forbidden')],
+      [
+        "the server's sanitized access-denied response",
+        createHttpFetchError(403, 'Forbidden', {
+          statusCode: 403,
+          error: 'Forbidden',
+          message: "You don't have permission to update Query Insights settings.",
+        }),
+      ],
+      [
+        'a security exception for a user named like a block',
+        {
+          statusCode: 403,
+          message:
+            '[security_exception] no permissions for [cluster:admin/settings/update] and User [name=cluster_block_exception]',
+        },
+      ],
+    ])('still classifies %s as forbidden', (_description, error) => {
+      expect(isForbiddenError(error)).toBe(true);
+    });
   });
 
   it('returns undefined when an error has no numeric status', () => {
