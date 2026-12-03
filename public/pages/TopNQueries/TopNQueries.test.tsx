@@ -402,6 +402,68 @@ describe('TopNQueries Component', () => {
     expect(mockConfigurationProps?.latencySettings.currTopN).toBe('9');
   });
 
+  it('applies and serializes local cluster saves across the first picker URL write', async () => {
+    const settingsResponse = {
+      response: {
+        persistent: {
+          search: {
+            insights: {
+              top_queries: {
+                latency: { enabled: 'true', top_n_size: '10', window_size: '1h' },
+                cpu: { enabled: 'false' },
+                memory: { enabled: 'false' },
+              },
+            },
+          },
+        },
+      },
+    };
+    const firstUpdate = createDeferred<{ ok: boolean }>();
+    const secondUpdate = createDeferred<{ ok: boolean }>();
+    (mockCore.http.get as jest.Mock).mockImplementation((endpoint) =>
+      Promise.resolve(
+        endpoint === '/api/settings' ? settingsResponse : { response: { top_queries: [] } }
+      )
+    );
+    (mockCore.http.put as jest.Mock)
+      .mockReturnValueOnce(firstUpdate.promise)
+      .mockReturnValueOnce(secondUpdate.promise);
+
+    renderTopNQueries(CONFIGURATION);
+    await waitFor(() => expect(mockConfigurationProps?.configurationLoadState).toBe('ready'));
+
+    let firstSave: Promise<void>;
+    let secondSave: Promise<void>;
+    await act(async () => {
+      firstSave = mockConfigurationProps!.configInfo(false, true, 'latency', '7', '10', 'MINUTES');
+      await Promise.resolve();
+    });
+    // The picker writes the local cluster, with the id '', once its data sources load.
+    window.history.replaceState(
+      {},
+      '',
+      `/?dataSource=${encodeURIComponent(JSON.stringify({ id: '', label: 'Local cluster' }))}`
+    );
+    await act(async () => {
+      secondSave = mockConfigurationProps!.configInfo(false, true, 'latency', '9', '10', 'MINUTES');
+      await Promise.resolve();
+    });
+    expect(mockCore.http.put).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      firstUpdate.resolve({ ok: true });
+      await firstSave!;
+    });
+    expect(mockConfigurationProps?.latencySettings.currTopN).toBe('7');
+    await waitFor(() => expect(mockCore.http.put).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      secondUpdate.resolve({ ok: true });
+      await secondSave!;
+    });
+    expect(mockConfigurationProps?.latencySettings.currTopN).toBe('9');
+  });
+
   it('keeps the last successful settings baseline when a later queued save fails', async () => {
     const settingsResponse = {
       response: {
@@ -787,6 +849,56 @@ describe('TopNQueries Component', () => {
       '/api/top_queries/memory',
       expect.anything()
     );
+  });
+
+  it('fetches top queries when the first picker URL write lands during a settings read', async () => {
+    const settingsResponse = {
+      response: {
+        persistent: {
+          search: {
+            insights: {
+              top_queries: {
+                latency: { enabled: 'true', window_size: '1h' },
+                cpu: { enabled: 'false' },
+                memory: { enabled: 'false' },
+              },
+            },
+          },
+        },
+      },
+    };
+    const pendingSettings = createDeferred<typeof settingsResponse>();
+    let settingsRequestCount = 0;
+    (mockCore.http.get as jest.Mock).mockImplementation((endpoint) => {
+      if (endpoint === '/api/settings') {
+        settingsRequestCount += 1;
+        return settingsRequestCount === 1
+          ? Promise.resolve(settingsResponse)
+          : pendingSettings.promise;
+      }
+      return Promise.resolve({ response: { top_queries: [] } });
+    });
+
+    renderTopNQueries(QUERY_INSIGHTS);
+    await waitFor(() => expect(mockQueryInsightsProps?.loading).toBe(false));
+    (mockCore.http.get as jest.Mock).mockClear();
+
+    let sourceChangePromise: Promise<void>;
+    act(() => {
+      sourceChangePromise = Promise.resolve(mockQueryInsightsProps!.onDataSourceChange());
+    });
+    window.history.replaceState(
+      {},
+      '',
+      `/?dataSource=${encodeURIComponent(JSON.stringify({ id: '', label: 'Local cluster' }))}`
+    );
+    await act(async () => {
+      pendingSettings.resolve(settingsResponse);
+      await sourceChangePromise!;
+    });
+
+    expect(mockCore.http.get).toHaveBeenCalledWith('/api/top_queries/latency', expect.anything());
+    expect(mockQueryInsightsProps?.loading).toBe(false);
   });
 
   it('does not clear loading when a newer refresh supersedes a data source settings request', async () => {

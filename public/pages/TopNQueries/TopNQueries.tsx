@@ -103,10 +103,14 @@ export interface DataSourceContextType {
 
 export const DataSourceContext = createContext<DataSourceContextType | null>(null);
 
+// The URL has no data source until the picker first writes the local cluster with the id '', so
+// compare and key data sources by this normalized id.
+const getUrlDataSourceId = () => getDataSourceFromUrl().id ?? '';
+
 // Settings, top queries and saves read the data source from the URL, so a data source adopted
 // from the shared state is written to the URL before anything reads it.
 const writeDataSourceToUrl = (dataSource: DataSourceOption) => {
-  if ((dataSource.id ?? '') !== (getDataSourceFromUrl().id ?? '')) {
+  if ((dataSource.id ?? '') !== getUrlDataSourceId()) {
     window.history.replaceState({}, '', getDataSourceEnabledUrl(dataSource).toString());
   }
 };
@@ -221,7 +225,7 @@ const TopNQueries = ({
     useState<ConfigurationLoadState>('loading');
   const latestQueryRequestId = useRef(0);
   const latestConfigRequestId = useRef(0);
-  const configSaveQueueByDataSource = useRef(new Map<string | undefined, Promise<void>>());
+  const configSaveQueueByDataSource = useRef(new Map<string, Promise<void>>());
   const latestDataSourceChangeId = useRef(0);
   const isMounted = useRef(true);
   const enabledMetricsRef = useRef<EnabledMetrics>({
@@ -556,6 +560,7 @@ const TopNQueries = ({
         }
       } else {
         const requestDataSourceId = getDataSourceFromUrl().id;
+        const requestDataSourceKey = requestDataSourceId ?? '';
         const queryParams: Record<string, any> = {
           metric,
           enabled,
@@ -575,7 +580,7 @@ const TopNQueries = ({
         }
 
         const previousSave =
-          configSaveQueueByDataSource.current.get(requestDataSourceId) ?? Promise.resolve();
+          configSaveQueueByDataSource.current.get(requestDataSourceKey) ?? Promise.resolve();
         const save = previousSave
           .catch(() => undefined)
           .then(async () => {
@@ -597,7 +602,7 @@ const TopNQueries = ({
                 getErrorMessage(response) ?? QUERY_INSIGHTS_SETTINGS_UPDATE_FAILED_MESSAGE
               );
             }
-            if (requestDataSourceId !== getDataSourceFromUrl().id) {
+            if (requestDataSourceKey !== getUrlDataSourceId()) {
               return;
             }
 
@@ -631,12 +636,12 @@ const TopNQueries = ({
             setConfigurationLoadState('ready');
           });
 
-        configSaveQueueByDataSource.current.set(requestDataSourceId, save);
+        configSaveQueueByDataSource.current.set(requestDataSourceKey, save);
         try {
           await save;
         } finally {
-          if (configSaveQueueByDataSource.current.get(requestDataSourceId) === save) {
-            configSaveQueueByDataSource.current.delete(requestDataSourceId);
+          if (configSaveQueueByDataSource.current.get(requestDataSourceKey) === save) {
+            configSaveQueueByDataSource.current.delete(requestDataSourceKey);
           }
         }
       }
@@ -646,7 +651,7 @@ const TopNQueries = ({
 
   const onDataSourceChange = useCallback(async () => {
     const sourceChangeId = ++latestDataSourceChangeId.current;
-    const requestDataSourceId = getDataSourceFromUrl().id;
+    const requestDataSourceId = getUrlDataSourceId();
 
     latestQueryRequestId.current += 1;
     setQueries([]);
@@ -656,7 +661,7 @@ const TopNQueries = ({
     const enabledMetrics = await retrieveConfigInfo(true);
     if (
       sourceChangeId !== latestDataSourceChangeId.current ||
-      requestDataSourceId !== getDataSourceFromUrl().id
+      requestDataSourceId !== getUrlDataSourceId()
     ) {
       return;
     }
