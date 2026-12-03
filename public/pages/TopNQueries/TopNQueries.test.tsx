@@ -17,7 +17,7 @@ interface MockQueryInsightsProps {
   accessDenied?: boolean;
   loading: boolean;
   queries: Array<{ id?: string }>;
-  retrieveQueries: (start: string, end: string) => Promise<void>;
+  retrieveQueries: (start: string, end: string) => Promise<void> | void;
   onDataSourceChange: () => Promise<void> | void;
   onTimeChange: ({ start, end }: { start: string; end: string }) => void;
 }
@@ -1613,6 +1613,251 @@ describe('TopNQueries Component', () => {
     });
   });
 
+  describe('Requests per trigger', () => {
+    const settingsWithCpuDisabled = {
+      response: {
+        persistent: {
+          search: {
+            insights: {
+              top_queries: {
+                latency: { enabled: 'true', top_n_size: '10', window_size: '1h' },
+                cpu: { enabled: 'false' },
+                memory: { enabled: 'true', top_n_size: '10', window_size: '1h' },
+              },
+            },
+          },
+        },
+      },
+    };
+    const oneRound = { settings: 1, latency: 1, cpu: 0, memory: 1 };
+    let lastRequestAt = 0;
+
+    // Like a network response, settle on a later task so that React renders and runs effects
+    // between the requests, as it does in the browser.
+    const respondLater = <T,>(value: T, rejectWith?: unknown, delay = 1) => {
+      lastRequestAt = Date.now();
+      return new Promise<T>((resolve, reject) =>
+        setTimeout(() => (rejectWith ? reject(rejectWith) : resolve(value)), delay)
+      );
+    };
+
+    const waitForRequestsToSettle = () =>
+      waitFor(() => {
+        expect(Date.now() - lastRequestAt).toBeGreaterThanOrEqual(50);
+        expect(mockQueryInsightsProps?.loading).toBe(false);
+      });
+
+    const countRequests = () => {
+      const endpoints = (mockCore.http.get as jest.Mock).mock.calls.map(([endpoint]) => endpoint);
+      const count = (endpoint: string) => endpoints.filter((called) => called === endpoint).length;
+      return {
+        settings: count('/api/settings'),
+        latency: count('/api/top_queries/latency'),
+        cpu: count('/api/top_queries/cpu'),
+        memory: count('/api/top_queries/memory'),
+      };
+    };
+
+    const renderAndSettle = async () => {
+      renderTopNQueries(QUERY_INSIGHTS);
+      await waitForRequestsToSettle();
+      (mockCore.http.get as jest.Mock).mockClear();
+    };
+
+    beforeEach(() => {
+      (mockCore.http.get as jest.Mock).mockImplementation((endpoint) =>
+        respondLater(
+          endpoint === '/api/settings' ? settingsWithCpuDisabled : { response: { top_queries: [] } }
+        )
+      );
+    });
+
+    it('reads the settings once and then each enabled metric once on mount', async () => {
+      renderTopNQueries(QUERY_INSIGHTS);
+      await waitForRequestsToSettle();
+
+      expect(countRequests()).toEqual(oneRound);
+    });
+
+    it('sends one round of requests for a data source switch', async () => {
+      await renderAndSettle();
+
+      window.history.replaceState(
+        {},
+        '',
+        `/?dataSource=${encodeURIComponent(JSON.stringify({ id: 'source-b', label: 'Source B' }))}`
+      );
+      act(() => {
+        void mockQueryInsightsProps!.onDataSourceChange();
+      });
+      await waitForRequestsToSettle();
+
+      expect(countRequests()).toEqual(oneRound);
+    });
+
+    it('sends one round of requests for Refresh', async () => {
+      await renderAndSettle();
+
+      // The Refresh button reports the current time range to both callbacks.
+      act(() => {
+        mockQueryInsightsProps!.onTimeChange({ start: 'now-1h', end: 'now' });
+        void mockQueryInsightsProps!.retrieveQueries('now-1h', 'now');
+      });
+      await waitForRequestsToSettle();
+
+      expect(countRequests()).toEqual(oneRound);
+    });
+
+    it('sends one round of requests for a time change', async () => {
+      await renderAndSettle();
+
+      act(() => {
+        mockQueryInsightsProps!.onTimeChange({ start: 'now-2h', end: 'now' });
+      });
+      await waitForRequestsToSettle();
+
+      expect(countRequests()).toEqual(oneRound);
+      expect(mockCore.http.get).toHaveBeenCalledWith(
+        '/api/top_queries/latency',
+        expect.objectContaining({ query: expect.objectContaining({ from: expect.any(String) }) })
+      );
+    });
+
+    it('sends one round of requests when the current time range is applied again', async () => {
+      await renderAndSettle();
+
+      // The date picker reports a quick or recently used range that is picked again here, and
+      // a relative range such as the last hour then ends at the current time.
+      act(() => {
+        mockQueryInsightsProps!.onTimeChange({ start: 'now-1h', end: 'now' });
+      });
+      await waitForRequestsToSettle();
+
+      expect(countRequests()).toEqual(oneRound);
+    });
+
+    it('requests the queries once without reading the settings after a save', async () => {
+      const waitForQuiet = () =>
+        waitFor(() => expect(Date.now() - lastRequestAt).toBeGreaterThanOrEqual(50));
+      (mockCore.http.put as jest.Mock).mockImplementation(() => respondLater({ ok: true }));
+      renderTopNQueries(CONFIGURATION);
+      await waitFor(() => expect(mockConfigurationProps?.configurationLoadState).toBe('ready'));
+      await waitForQuiet();
+      (mockCore.http.get as jest.Mock).mockClear();
+
+      await act(async () => {
+        await mockConfigurationProps!.configInfo(false, true, 'latency', '7', '1', 'HOURS');
+      });
+      await waitForQuiet();
+
+      expect(countRequests()).toEqual({ ...oneRound, settings: 0 });
+    });
+
+    it('requests every metric once when the settings read is forbidden', async () => {
+      (mockCore.http.get as jest.Mock).mockImplementation((endpoint) =>
+        endpoint === '/api/settings'
+          ? respondLater(undefined, { statusCode: 403, body: { message: 'Forbidden' } })
+          : respondLater({ response: { top_queries: [] } })
+      );
+
+      renderTopNQueries(QUERY_INSIGHTS);
+      await waitForRequestsToSettle();
+
+      expect(countRequests()).toEqual({ settings: 1, latency: 1, cpu: 1, memory: 1 });
+    });
+
+    it('shows one error toast for a metric request that fails faster than the settings read', async () => {
+      (mockCore.http.get as jest.Mock).mockImplementation((endpoint) => {
+        if (endpoint === '/api/settings')
+          return respondLater(settingsWithCpuDisabled, undefined, 10);
+        if (endpoint === '/api/top_queries/latency') {
+          return respondLater(undefined, { body: { message: 'Internal server error' } });
+        }
+        return respondLater({ response: { top_queries: [] } });
+      });
+
+      renderTopNQueries(QUERY_INSIGHTS);
+      await waitForRequestsToSettle();
+
+      expect(mockCore.notifications.toasts.addDanger).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops a superseded round before its remaining metric and version requests', async () => {
+      const heldLatency = createDeferred<{ response: { top_queries: Array<{ id: string }> } }>();
+      let latencyRequests = 0;
+      (mockCore.http.get as jest.Mock).mockImplementation((endpoint) => {
+        if (endpoint === '/api/top_queries/latency') {
+          latencyRequests += 1;
+          if (latencyRequests === 1) {
+            lastRequestAt = Date.now();
+            return heldLatency.promise;
+          }
+        }
+        return respondLater(
+          endpoint === '/api/settings' ? settingsWithCpuDisabled : { response: { top_queries: [] } }
+        );
+      });
+
+      renderTopNQueries(QUERY_INSIGHTS);
+      await waitFor(() => expect(latencyRequests).toBe(1));
+      act(() => {
+        mockQueryInsightsProps!.onTimeChange({ start: 'now-2h', end: 'now' });
+      });
+      await waitForRequestsToSettle();
+      const requestsAfterNewerRound = countRequests();
+      const versionReadsAfterNewerRound = (getVersionOnce as jest.Mock).mock.calls.length;
+
+      await act(async () => {
+        heldLatency.resolve({ response: { top_queries: [{ id: 'superseded' }] } });
+        await heldLatency.promise;
+      });
+      await waitForRequestsToSettle();
+
+      expect(countRequests()).toEqual(requestsAfterNewerRound);
+      expect((getVersionOnce as jest.Mock).mock.calls.length).toBe(versionReadsAfterNewerRound);
+      expect(mockQueryInsightsProps?.queries.map(({ id }) => id)).not.toContain('superseded');
+    });
+
+    it('stops a superseded settings read before its version request', async () => {
+      const heldSettings = createDeferred<typeof settingsWithCpuDisabled>();
+      let settingsReads = 0;
+      (mockCore.http.get as jest.Mock).mockImplementation((endpoint) => {
+        if (endpoint === '/api/settings') {
+          settingsReads += 1;
+          if (settingsReads === 1) {
+            lastRequestAt = Date.now();
+            return heldSettings.promise;
+          }
+        }
+        return respondLater(
+          endpoint === '/api/settings' ? settingsWithCpuDisabled : { response: { top_queries: [] } }
+        );
+      });
+
+      renderTopNQueries(QUERY_INSIGHTS);
+      await waitFor(() => expect(settingsReads).toBe(1));
+      window.history.replaceState(
+        {},
+        '',
+        `/?dataSource=${encodeURIComponent(JSON.stringify({ id: 'source-b', label: 'Source B' }))}`
+      );
+      act(() => {
+        void mockQueryInsightsProps!.onDataSourceChange();
+      });
+      await waitForRequestsToSettle();
+      const versionReadsAfterSwitch = (getVersionOnce as jest.Mock).mock.calls.length;
+
+      // The version lookup keeps one data source, so a stale lookup would also evict Source B.
+      await act(async () => {
+        heldSettings.resolve(settingsWithCpuDisabled);
+        await heldSettings.promise;
+      });
+      await waitForRequestsToSettle();
+
+      expect((getVersionOnce as jest.Mock).mock.calls.length).toBe(versionReadsAfterSwitch);
+    });
+  });
+
   describe('Error handling', () => {
     it('shows an access-denied state without a toast for an HTTP 403', async () => {
       const forbiddenError = {
@@ -1694,7 +1939,7 @@ describe('TopNQueries Component', () => {
 
       (mockCore.http.get as jest.Mock).mockImplementation((endpoint) => {
         if (endpoint === '/api/settings') {
-          return new Promise(() => undefined);
+          return Promise.resolve({ response: {} });
         }
         if (endpoint === '/api/top_queries/latency') {
           latencyRequestCount += 1;

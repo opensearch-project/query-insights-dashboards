@@ -147,6 +147,9 @@ const TopNQueries = ({
   const [loading, setLoading] = useState(false);
   const [currStart, setStart] = useState(initialStart);
   const [currEnd, setEnd] = useState(initialEnd);
+  const timeRangeRef = useRef({ start: currStart, end: currEnd });
+  timeRangeRef.current = { start: currStart, end: currEnd };
+  const [topQueriesRefreshId, setTopQueriesRefreshId] = useState(0);
   const [showLiveQueries, setShowLiveQueries] = useState<boolean>(true);
   const [dataSource, setDataSource] = useState<DataSourceOption>(getInitialDataSource);
   const dataSourceId = getDataSourceFromUrl().id;
@@ -356,13 +359,18 @@ const TopNQueries = ({
         }
       };
       try {
+        // A superseded request stops here rather than sending its remaining requests.
+        const isSuperseded = () => requestId !== latestQueryRequestId.current;
         const respLatency = metrics.latency
           ? await fetchMetric('/api/top_queries/latency')
           : nullResponse;
+        if (isSuperseded()) return;
         const respCpu = metrics.cpu ? await fetchMetric('/api/top_queries/cpu') : nullResponse;
+        if (isSuperseded()) return;
         const respMemory = metrics.memory
           ? await fetchMetric('/api/top_queries/memory')
           : nullResponse;
+        if (isSuperseded()) return;
         const newQueries = [
           ...respLatency.response.top_queries,
           ...respCpu.response.top_queries,
@@ -432,6 +440,10 @@ const TopNQueries = ({
           const resp = await core.http.get('/api/settings', {
             query: { dataSourceId: requestDataSourceId },
           });
+          // A superseded read stops here rather than requesting the version.
+          if (requestId !== latestConfigRequestId.current) {
+            return;
+          }
           if (isForbiddenError(resp)) {
             throw Object.assign(new Error(QUERY_INSIGHTS_SETTINGS_ACCESS_DENIED_TITLE), {
               statusCode: 403,
@@ -634,6 +646,8 @@ const TopNQueries = ({
               path: newRemotePath,
             });
             setConfigurationLoadState('ready');
+            // Saved settings can change which queries are listed, so fetch them once more.
+            void retrieveQueries(timeRangeRef.current.start, timeRangeRef.current.end);
           });
 
         configSaveQueueByDataSource.current.set(requestDataSourceKey, save);
@@ -646,31 +660,48 @@ const TopNQueries = ({
         }
       }
     },
-    [core]
+    [core, retrieveQueries]
+  );
+
+  // Reads the settings first so that only the enabled metrics are requested. A newer round, data
+  // source change or save supersedes this round, and then it stops before requesting queries.
+  const retrieveSettingsAndQueries = useCallback(
+    async (start: string, end: string) => {
+      const requestId = ++latestQueryRequestId.current;
+      const requestDataSourceId = getUrlDataSourceId();
+      setLoading(true);
+
+      const enabledMetrics = await retrieveConfigInfo(true);
+      if (
+        requestId !== latestQueryRequestId.current ||
+        requestDataSourceId !== getUrlDataSourceId()
+      ) {
+        return;
+      }
+      if (!enabledMetrics) {
+        return;
+      }
+
+      await retrieveQueries(start, end, enabledMetrics);
+    },
+    [retrieveConfigInfo, retrieveQueries]
   );
 
   const onDataSourceChange = useCallback(async () => {
-    const sourceChangeId = ++latestDataSourceChangeId.current;
-    const requestDataSourceId = getUrlDataSourceId();
-
-    latestQueryRequestId.current += 1;
+    latestDataSourceChangeId.current += 1;
     setQueries([]);
     setQueryAccessDenied(false);
-    setLoading(true);
 
-    const enabledMetrics = await retrieveConfigInfo(true);
-    if (
-      sourceChangeId !== latestDataSourceChangeId.current ||
-      requestDataSourceId !== getUrlDataSourceId()
-    ) {
-      return;
-    }
-    if (!enabledMetrics) {
-      return;
-    }
+    await retrieveSettingsAndQueries(currStart, currEnd);
+  }, [currEnd, currStart, retrieveSettingsAndQueries]);
 
-    await retrieveQueries(currStart, currEnd, enabledMetrics);
-  }, [currEnd, currStart, retrieveConfigInfo, retrieveQueries]);
+  // The Refresh button reports the current time range to onTimeChange and then calls this. Both
+  // updates land in one render, so the round effect below runs once.
+  const refreshTopQueries = useCallback((start: string, end: string) => {
+    setStart(start);
+    setEnd(end);
+    setTopQueriesRefreshId((refreshId) => refreshId + 1);
+  }, []);
 
   const onTimeChange = ({ start, end }: { start: string; end: string }) => {
     const usedRange = recentlyUsedRanges.filter(
@@ -679,18 +710,16 @@ const TopNQueries = ({
     usedRange.unshift({ start, end });
     setStart(start);
     setEnd(end);
+    // The date picker also reports a range that is picked again, so reload even when the range
+    // is unchanged. A relative range then ends at the current time.
+    setTopQueriesRefreshId((refreshId) => refreshId + 1);
     setRecentlyUsedRanges(usedRange.length > 10 ? usedRange.slice(0, 9) : usedRange);
-    retrieveConfigInfo(true);
   };
 
+  // Mount, a time change and Refresh each start one round of settings and query requests.
   useEffect(() => {
-    onTimeChange({ start: currStart, end: currEnd });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currStart, currEnd]);
-
-  useEffect(() => {
-    retrieveQueries(currStart, currEnd);
-  }, [latencySettings, cpuSettings, memorySettings, currStart, currEnd, retrieveQueries]);
+    void retrieveSettingsAndQueries(currStart, currEnd);
+  }, [currStart, currEnd, topQueriesRefreshId, retrieveSettingsAndQueries]);
 
   return (
     <DataSourceContext.Provider value={{ dataSource, setDataSource: wrappedSetDataSource }}>
@@ -780,7 +809,7 @@ const TopNQueries = ({
               core={core}
               depsStart={depsStart}
               params={params}
-              retrieveQueries={retrieveQueries}
+              retrieveQueries={refreshTopQueries}
               onDataSourceChange={onDataSourceChange}
               dataSourceManagement={dataSourceManagement}
               accessDenied={queryAccessDenied}
