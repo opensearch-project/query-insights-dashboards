@@ -1671,6 +1671,137 @@ describe('InflightQueries - finished queries permission', () => {
   });
 });
 
+describe('InflightQueries - selection across access changes', () => {
+  const QUERY_INSIGHTS_DENIED = "You don't have permission to view Query Insights data.";
+  const forbidden = { statusCode: 403 };
+  const START_TIME = 1640995200000;
+  const rowsFor = (taskId: string): LiveSearchQueryResponse => ({
+    ok: true,
+    response: {
+      live_queries: [
+        {
+          id: taskId,
+          status: 'running',
+          start_time: START_TIME,
+          total_latency_millis: 1000,
+          total_cpu_nanos: 1e6,
+          total_memory_bytes: 1024,
+          shard_tasks: [],
+        },
+      ],
+    },
+  });
+  const selectRowCheckbox = (taskId: string) =>
+    document.querySelector(
+      `[data-test-subj="checkboxSelectRow-${taskId}-${START_TIME}"]`
+    ) as HTMLElement;
+  const accessDeniedHeading = () =>
+    screen.getByRole('heading', { level: 2, name: QUERY_INSIGHTS_DENIED });
+  const bulkCancelButton = () => screen.queryByRole('button', { name: /^Cancel \d+ quer/ });
+  const showFinishedQueriesSwitch = () =>
+    document.querySelector('[data-test-subj="live-queries-show-finished-toggle"]');
+
+  afterEach(() => {
+    // The MDS picker writes the selected source to the URL.
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('does not keep a bulk-cancel selection through the access-denied view', async () => {
+    const core = makeCore();
+    let sourceAForbidden = false;
+    (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockImplementation(
+      (_core, dataSourceId) =>
+        dataSourceId === 'source-a' && sourceAForbidden
+          ? Promise.reject(forbidden)
+          : Promise.resolve(rowsFor(dataSourceId === 'source-a' ? 'task-a:1' : 'task-b:1'))
+    );
+    renderWithDataSourcePicker(core, ['source-a', 'source-b']);
+    await waitFor(() => expect(selectRowCheckbox('task-a:1')).toBeInTheDocument());
+    fireEvent.click(selectRowCheckbox('task-a:1'));
+    expect(screen.getByRole('button', { name: 'Cancel 1 query' })).toBeInTheDocument();
+
+    sourceAForbidden = true;
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(30_000);
+    });
+    await waitFor(() => expect(accessDeniedHeading()).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select source-b' }));
+    await waitFor(() => expect(selectRowCheckbox('task-b:1')).toBeInTheDocument());
+    expect(bulkCancelButton()).not.toBeInTheDocument();
+  });
+
+  it('does not keep a bulk-cancel selection when a later response restores access', async () => {
+    const core = makeCore();
+    (getVersionOnce as jest.MockedFunction<typeof getVersionOnce>).mockResolvedValue('3.0.0');
+    (isVersion33OrHigher as jest.MockedFunction<typeof isVersion33OrHigher>).mockReturnValue(false);
+    (isVersion37OrHigher as jest.MockedFunction<typeof isVersion37OrHigher>).mockReturnValue(false);
+    const slowForbiddenPoll = createDeferred<LiveSearchQueryResponse>();
+    const nextPoll = createDeferred<LiveSearchQueryResponse>();
+    (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>)
+      .mockResolvedValue(rowsFor('task-a:1'))
+      .mockResolvedValueOnce(rowsFor('task-a:1'))
+      .mockReturnValueOnce(slowForbiddenPoll.promise)
+      .mockReturnValueOnce(nextPoll.promise);
+    render(
+      withDataSource(
+        <InflightQueries
+          core={core}
+          depsStart={
+            { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
+          }
+          params={{} as any}
+          dataSourceManagement={undefined}
+        />
+      )
+    );
+    await waitFor(() => expect(selectRowCheckbox('task-a:1')).toBeInTheDocument());
+    fireEvent.click(selectRowCheckbox('task-a:1'));
+    expect(screen.getByRole('button', { name: 'Cancel 1 query' })).toBeInTheDocument();
+
+    // The first poll outlives its timeout, so the next poll starts before it settles.
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(60_000);
+    });
+    await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(3));
+
+    await act(async () => {
+      slowForbiddenPoll.reject(forbidden);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(accessDeniedHeading()).toBeInTheDocument());
+
+    await act(async () => {
+      nextPoll.resolve(rowsFor('task-a:1'));
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(selectRowCheckbox('task-a:1')).toBeInTheDocument());
+    expect(bulkCancelButton()).not.toBeInTheDocument();
+  });
+
+  it('closes the task flyout when the data source changes', async () => {
+    const core = makeCore();
+    (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockImplementation(
+      (_core, dataSourceId) =>
+        Promise.resolve(rowsFor(dataSourceId === 'source-a' ? 'task-a:1' : 'task-b:1'))
+    );
+    renderWithDataSourcePicker(core, ['source-a', 'source-b']);
+    // Task IDs become flyout links once the version check enables task details.
+    await waitFor(() => expect(showFinishedQueriesSwitch()).toBeInTheDocument());
+    await waitFor(() => expect(selectRowCheckbox('task-a:1')).toBeInTheDocument());
+    fireEvent.click(screen.getAllByText('task-a:1')[0]);
+    await waitFor(() => expect(screen.getByText('Task ID - task-a:1')).toBeInTheDocument());
+
+    // The open flyout hides the page from the accessibility tree, so find the picker by text.
+    fireEvent.click(screen.getByText('Select source-b'));
+    await waitFor(() => expect(selectRowCheckbox('task-b:1')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('Select source-a'));
+    await waitFor(() => expect(showFinishedQueriesSwitch()).toBeInTheDocument());
+    await waitFor(() => expect(selectRowCheckbox('task-a:1')).toBeInTheDocument());
+    expect(screen.queryByText('Task ID - task-a:1')).not.toBeInTheDocument();
+  });
+});
+
 describe('InflightQueries - additional coverage', () => {
   it('shows bar chart when bar option is selected', async () => {
     const core = makeCore();

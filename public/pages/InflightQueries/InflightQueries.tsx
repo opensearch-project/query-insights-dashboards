@@ -481,6 +481,9 @@ export const InflightQueries = ({
             total_cancellations: 0,
             total_failures: 0,
           });
+          // The access-denied view unmounts the table, which then stops pruning the selection.
+          setSelectedItems([]);
+          setSelectedTaskId(null);
           return;
         }
         throw error;
@@ -1032,6 +1035,8 @@ export const InflightQueries = ({
         landingWlmGroupId.current = undefined;
         setAccessDenied(false);
         setFinishedQueriesDeniedDataSourceId(undefined);
+        setSelectedItems([]);
+        setSelectedTaskId(null);
         setQuery(null);
         setNodeCounts({});
         setIndexCounts({});
