@@ -143,8 +143,12 @@ export const InflightQueries = ({
   depsStart: QueryInsightsDashboardsPluginStartDependencies;
   onDataSourceChange?: () => Promise<void> | void;
 }) => {
-  const activeFetch = useRef<{ sourceId: string; token: number } | null>(null);
+  const activeFetch = useRef<{ sourceId: string; requestKey: string; token: number } | null>(null);
   const nextFetchToken = useRef(0);
+  // Set when the in-flight fetch blocks a call that asks for different parameters. The fetch
+  // effect then runs once more after that fetch settles.
+  const followUpFetchPending = useRef(false);
+  const [followUpFetchCount, setFollowUpFetchCount] = useState(0);
   const latestLiveQueryRequestId = useRef(0);
   const latestAppliedLiveQueryRequestId = useRef(0);
   const [query, setQuery] = useState<LiveSearchQueryResponse | null>(null);
@@ -179,6 +183,10 @@ export const InflightQueries = ({
   const initialWlmGroup = urlSearchParams.get(WLM_GROUP_ID_PARAM) || '';
 
   const wlmGroupId = initialWlmGroup !== '' ? initialWlmGroup : undefined;
+  // The URL cleanup below drops the group of a WLM 'View' link right after landing. Requests keep
+  // it until the first poll, so follow-up fetches do not replace the group's view sooner. Fetches
+  // the user starts show all groups, as the first poll does.
+  const landingWlmGroupId = useRef(wlmGroupId);
   const wlmIdToNameMap = React.useMemo(
     () => Object.fromEntries(wlmGroupOptions.map((g) => [g.id, g.name])),
     [wlmGroupOptions]
@@ -327,7 +335,7 @@ export const InflightQueries = ({
         return {};
       }
       console.warn('[LiveQueries] Failed to fetch WLM stats', e);
-      setWlmGroupOptions([]);
+      setWlmGroupOptions((current) => (current.length === 0 ? current : []));
       return {};
     }
 
@@ -396,7 +404,11 @@ export const InflightQueries = ({
     const options = queryInsightWlmNavigationSupported
       ? Array.from(activeGroupIds).map((id) => ({ id, name: idToNameMap[id] || id }))
       : [];
-    setWlmGroupOptions(options);
+    // Keep the current array when the groups are unchanged. A new array would recreate the fetch
+    // callbacks and rerun the fetch effect after every poll.
+    setWlmGroupOptions((current) =>
+      JSON.stringify(current) === JSON.stringify(options) ? current : options
+    );
     return idToNameMap;
   }, [core.http, dataSourceId, wlmGroupId, queryInsightWlmNavigationSupported]);
 
@@ -417,6 +429,9 @@ export const InflightQueries = ({
     return `${loc[1]} ${loc[2]}, ${loc[3]} @ ${date.toLocaleTimeString('en-US')}`;
   };
 
+  // Finished queries come from the backend's finished-queries cache, which 3.7+ clusters have.
+  const requestFinishedQueries = taskDetailSupported && showFinishedQueries;
+
   const fetchLiveQueries = useCallback(
     async (idToNameMapParam?: Record<string, string>) => {
       const requestDataSourceId = dataSourceId;
@@ -432,8 +447,8 @@ export const InflightQueries = ({
         retrieved = await retrieveLiveQueries(
           core,
           requestDataSourceId,
-          wlmGroupId,
-          taskDetailSupported && showFinishedQueries
+          wlmGroupId ?? landingWlmGroupId.current,
+          requestFinishedQueries
         );
       } catch (error) {
         if (!canApplyResponse()) {
@@ -611,7 +626,7 @@ export const InflightQueries = ({
       }
     },
     // deps for react-hooks/exhaustive-deps
-    [core, dataSourceId, wlmGroupId, wlmGroupOptions, showFinishedQueries, taskDetailSupported]
+    [core, dataSourceId, wlmGroupId, wlmGroupOptions, showFinishedQueries, requestFinishedQueries]
   );
 
   function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -631,9 +646,23 @@ export const InflightQueries = ({
 
   const fetchLiveQueriesSafe = useCallback(async () => {
     const sourceId = dataSourceId;
-    if (activeFetch.current?.sourceId === sourceId) return;
+    const requestKey = JSON.stringify([
+      wlmGroupId ?? landingWlmGroupId.current,
+      requestFinishedQueries,
+      queryInsightWlmNavigationSupported,
+    ]);
+    if (activeFetch.current?.sourceId === sourceId) {
+      // Polls and re-renders repeat the in-flight request, so drop them. A call that asks for
+      // different parameters, such as after a capability or toggle change, runs after it settles.
+      if (activeFetch.current.requestKey !== requestKey) {
+        followUpFetchPending.current = true;
+      }
+      return;
+    }
     const token = ++nextFetchToken.current;
-    activeFetch.current = { sourceId, token };
+    activeFetch.current = { sourceId, requestKey, token };
+    // This fetch uses the current parameters, so it covers any follow-up still pending.
+    followUpFetchPending.current = false;
     try {
       let idToNameMap: Record<string, string> | undefined;
       if (queryInsightWlmNavigationSupported) {
@@ -651,6 +680,12 @@ export const InflightQueries = ({
     } finally {
       if (activeFetch.current?.token === token) {
         activeFetch.current = null;
+        if (followUpFetchPending.current) {
+          followUpFetchPending.current = false;
+          // Rerun the fetch effect, which uses the then-current source and parameters and does
+          // not fetch while access is denied.
+          setFollowUpFetchCount((count) => count + 1);
+        }
       }
     }
   }, [
@@ -659,6 +694,8 @@ export const InflightQueries = ({
     fetchActiveWlmGroups,
     fetchLiveQueries,
     queryInsightWlmNavigationSupported,
+    wlmGroupId,
+    requestFinishedQueries,
   ]);
 
   useEffect(() => {
@@ -668,6 +705,7 @@ export const InflightQueries = ({
 
     if (!autoRefreshEnabled) return;
     const interval = setInterval(() => {
+      landingWlmGroupId.current = undefined;
       void fetchLiveQueriesSafe();
     }, refreshInterval);
 
@@ -678,6 +716,7 @@ export const InflightQueries = ({
     refreshInterval,
     fetchLiveQueriesSafe,
     queryInsightWlmNavigationSupported,
+    followUpFetchCount,
   ]);
 
   const [pagination, setPagination] = useState({ pageIndex: 0 });
@@ -973,6 +1012,8 @@ export const InflightQueries = ({
           return;
         }
         invalidatePendingLiveQueryResponses();
+        // Workload group ids belong to one cluster, so another source is not filtered by them.
+        landingWlmGroupId.current = undefined;
         setAccessDenied(false);
         setQuery(null);
         setNodeCounts({});
@@ -1033,7 +1074,10 @@ export const InflightQueries = ({
                 <EuiSwitch
                   label={<span style={{ fontSize: '16px' }}>Show finished queries</span>}
                   checked={showFinishedQueries}
-                  onChange={(e) => setShowFinishedQueries(e.target.checked)}
+                  onChange={(e) => {
+                    landingWlmGroupId.current = undefined;
+                    setShowFinishedQueries(e.target.checked);
+                  }}
                   data-test-subj="live-queries-show-finished-toggle"
                 />
               </EuiFlexItem>
@@ -1042,14 +1086,20 @@ export const InflightQueries = ({
               <EuiSwitch
                 label={<span style={{ fontSize: '16px' }}>Auto-refresh</span>}
                 checked={autoRefreshEnabled}
-                onChange={(e) => setAutoRefreshEnabled(e.target.checked)}
+                onChange={(e) => {
+                  landingWlmGroupId.current = undefined;
+                  setAutoRefreshEnabled(e.target.checked);
+                }}
                 data-test-subj="live-queries-autorefresh-toggle"
               />
             </EuiFlexItem>
             <EuiFlexItem grow={false}>
               <EuiSelect
                 value={String(refreshInterval)}
-                onChange={(e) => setRefreshInterval(parseInt(e.target.value, 10))}
+                onChange={(e) => {
+                  landingWlmGroupId.current = undefined;
+                  setRefreshInterval(parseInt(e.target.value, 10));
+                }}
                 options={REFRESH_INTERVAL_OPTIONS}
                 disabled={!autoRefreshEnabled}
                 data-test-subj="live-queries-refresh-interval"
@@ -1060,6 +1110,7 @@ export const InflightQueries = ({
               <EuiButton
                 iconType="refresh"
                 onClick={async () => {
+                  landingWlmGroupId.current = undefined;
                   await fetchLiveQueriesSafe();
                 }}
                 data-test-subj="live-queries-refresh-button"

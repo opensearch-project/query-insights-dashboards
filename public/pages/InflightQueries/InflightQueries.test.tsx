@@ -84,8 +84,12 @@ const makeCore = (): CoreStart =>
     },
   }) as unknown as CoreStart;
 
-const withDataSource = (ui: React.ReactNode, dataSourceId = 'default') => (
-  <MemoryRouter>
+const withDataSource = (
+  ui: React.ReactNode,
+  dataSourceId = 'default',
+  initialEntries?: string[]
+) => (
+  <MemoryRouter initialEntries={initialEntries}>
     <DataSourceContext.Provider
       value={{
         dataSource: { id: dataSourceId },
@@ -114,6 +118,60 @@ const inflightWithDataSource = (core: CoreStart, dataSourceId: string) => (
     </DataSourceContext.Provider>
   </MemoryRouter>
 );
+
+// Renders the page under an MDS data source picker with one button per source. The first source
+// starts selected.
+const renderWithDataSourcePicker = (
+  core: CoreStart,
+  sourceIds: string[],
+  initialEntries?: string[]
+) => {
+  const DataSourcePicker = ({
+    componentConfig,
+  }: {
+    componentConfig: {
+      onSelectedDataSources: (sources: Array<{ id: string; label: string }>) => void;
+    };
+  }) => (
+    <>
+      {sourceIds.map((id) => (
+        <button
+          key={id}
+          type="button"
+          onClick={() => componentConfig.onSelectedDataSources([{ id, label: id }])}
+        >
+          {`Select ${id}`}
+        </button>
+      ))}
+    </>
+  );
+  const dataSourceManagement = { ui: { getDataSourceMenu: () => DataSourcePicker } };
+  const Page = () => {
+    const [dataSource, setDataSource] = React.useState<{
+      id: string;
+      label?: string;
+      checked?: string;
+    }>({ id: sourceIds[0], label: sourceIds[0] });
+    return (
+      <MemoryRouter initialEntries={initialEntries}>
+        <DataSourceContext.Provider value={{ dataSource, setDataSource }}>
+          <InflightQueries
+            core={core}
+            depsStart={
+              {
+                dataSource: { dataSourceEnabled: true },
+                data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } },
+              } as any
+            }
+            params={{ setHeaderActionMenu: jest.fn() } as any}
+            dataSourceManagement={dataSourceManagement as any}
+          />
+        </DataSourceContext.Provider>
+      </MemoryRouter>
+    );
+  };
+  return render(<Page />);
+};
 
 const mockLiveQueries = (payload: any) => {
   (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockResolvedValue(
@@ -698,6 +756,371 @@ describe('InflightQueries', () => {
       () => expect((retrieveLiveQueries as jest.Mock).mock.calls.length).toBe(baseline + 2),
       { timeout: 5000 }
     );
+  });
+
+  describe('when capabilities resolve during the first fetch', () => {
+    const finishedQueriesPayload = {
+      ok: true,
+      response: {
+        live_queries: [],
+        finished_queries: [
+          {
+            id: 'finished-1',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            status: 'completed',
+            indices: ['idx1'],
+            search_type: 'query_then_fetch',
+            measurements: {
+              latency: { number: 2e9 },
+              cpu: { number: 2e6 },
+              memory: { number: 2048 },
+            },
+            task_resource_usages: [],
+          },
+        ],
+      },
+    };
+
+    const renderPage = (core: CoreStart, initialEntries?: string[]) =>
+      render(
+        withDataSource(
+          <InflightQueries
+            core={core}
+            depsStart={
+              { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
+            }
+            params={{} as any}
+            dataSourceManagement={undefined}
+          />,
+          'default',
+          initialEntries
+        )
+      );
+
+    afterEach(() => {
+      // The MDS picker writes the selected source to the URL.
+      window.history.replaceState({}, '', '/');
+    });
+
+    it('refetches with finished queries as soon as the first fetch settles', async () => {
+      const core = makeCore();
+      const version = createDeferred<string>();
+      const firstRequest = createDeferred<LiveSearchQueryResponse>();
+      (getVersionOnce as jest.MockedFunction<typeof getVersionOnce>).mockReturnValue(
+        version.promise
+      );
+      mockLiveQueries(finishedQueriesPayload);
+      (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockReturnValueOnce(
+        firstRequest.promise
+      );
+
+      renderPage(core);
+      await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(1));
+      expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
+        expect.any(Object),
+        'default',
+        undefined,
+        false
+      );
+
+      // The version resolves while the first fetch, sent without finished queries, is in flight.
+      await act(async () => {
+        version.resolve('3.7.0');
+        await Promise.resolve();
+      });
+      // A refresh requested meanwhile joins the same follow-up.
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      expect(retrieveLiveQueries).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        firstRequest.resolve({ ok: true, response: { live_queries: [] } });
+        await Promise.resolve();
+      });
+
+      await waitFor(() => expect(screen.getAllByText('finished-1').length).toBeGreaterThan(0));
+      expect(retrieveLiveQueries).toHaveBeenCalledTimes(2);
+      expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
+        expect.any(Object),
+        'default',
+        undefined,
+        true
+      );
+
+      // The follow-up runs once. The next fetch waits for the poll.
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(10_000);
+      });
+      expect(retrieveLiveQueries).toHaveBeenCalledTimes(2);
+    });
+
+    it('refetches with finished queries once with auto-refresh off', async () => {
+      const core = makeCore();
+      // The follow-up loads a new workload group, which re-renders the page while it is in flight.
+      (core.http.get as jest.Mock).mockImplementation((url: string) =>
+        Promise.resolve(
+          url === '/api/_wlm/stats'
+            ? { node1: { workload_groups: { ANALYTICS_WORKLOAD_GROUP: {} } } }
+            : {}
+        )
+      );
+      const version = createDeferred<string>();
+      const firstRequest = createDeferred<LiveSearchQueryResponse>();
+      const followUpRequest = createDeferred<any>();
+      (getVersionOnce as jest.MockedFunction<typeof getVersionOnce>).mockReturnValue(
+        version.promise
+      );
+      (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>)
+        .mockReturnValueOnce(firstRequest.promise)
+        .mockReturnValueOnce(followUpRequest.promise)
+        .mockReturnValue(new Promise(() => undefined));
+
+      renderPage(core);
+      await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(1));
+      const autoRefresh = document.querySelector(
+        '[data-test-subj="live-queries-autorefresh-toggle"]'
+      ) as HTMLElement;
+      fireEvent.click(autoRefresh);
+      expect(autoRefresh).toHaveAttribute('aria-checked', 'false');
+
+      await act(async () => {
+        version.resolve('3.7.0');
+        await Promise.resolve();
+      });
+      expect(retrieveLiveQueries).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        firstRequest.resolve({ ok: true, response: { live_queries: [] } });
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(2));
+      expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
+        expect.any(Object),
+        'default',
+        undefined,
+        true
+      );
+
+      await act(async () => {
+        followUpRequest.resolve(finishedQueriesPayload);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(screen.getAllByText('finished-1').length).toBeGreaterThan(0));
+
+      // Nothing polls, and the re-render from the new group options does not queue another fetch.
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(60_000);
+      });
+      expect(retrieveLiveQueries).toHaveBeenCalledTimes(2);
+      expect(core.http.get).toHaveBeenCalledWith('/api/_wlm/stats', expect.anything());
+    });
+
+    it('does not run the follow-up while access is denied', async () => {
+      const core = makeCore();
+      const version = createDeferred<string>();
+      const firstRequest = createDeferred<LiveSearchQueryResponse>();
+      (getVersionOnce as jest.MockedFunction<typeof getVersionOnce>).mockReturnValue(
+        version.promise
+      );
+      mockLiveQueries(finishedQueriesPayload);
+      (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockReturnValueOnce(
+        firstRequest.promise
+      );
+
+      renderPage(core);
+      await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        version.resolve('3.7.0');
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        firstRequest.reject({ statusCode: 403 });
+        await Promise.resolve();
+      });
+      await waitFor(() =>
+        expect(
+          screen.getByRole('heading', {
+            level: 2,
+            name: "You don't have permission to view Query Insights data.",
+          })
+        ).toBeInTheDocument()
+      );
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(60_000);
+      });
+      expect(retrieveLiveQueries).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the workload group of a WLM View link until the first poll', async () => {
+      const core = makeCore();
+      // The router's own location, so the page drops the group from the URL right after landing.
+      (useLocation as jest.Mock).mockImplementation(
+        jest.requireActual('react-router-dom').useLocation
+      );
+      const version = createDeferred<string>();
+      const firstRequest = createDeferred<LiveSearchQueryResponse>();
+      (getVersionOnce as jest.MockedFunction<typeof getVersionOnce>).mockReturnValue(
+        version.promise
+      );
+      mockLiveQueries(finishedQueriesPayload);
+      (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockReturnValueOnce(
+        firstRequest.promise
+      );
+
+      renderPage(core, ['/LiveQueries?wlmGroupId=ANALYTICS_WORKLOAD_GROUP']);
+      await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(1));
+      expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
+        expect.any(Object),
+        'default',
+        'ANALYTICS_WORKLOAD_GROUP',
+        false
+      );
+
+      await act(async () => {
+        version.resolve('3.7.0');
+        await Promise.resolve();
+      });
+      await act(async () => {
+        firstRequest.resolve({ ok: true, response: { live_queries: [] } });
+        await Promise.resolve();
+      });
+
+      // The follow-up adds the finished queries and still shows only the linked group.
+      await waitFor(() => expect(screen.getAllByText('finished-1').length).toBeGreaterThan(0));
+      expect(retrieveLiveQueries).toHaveBeenCalledTimes(2);
+      expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
+        expect.any(Object),
+        'default',
+        'ANALYTICS_WORKLOAD_GROUP',
+        true
+      );
+
+      // The first poll shows all groups again, as it did before follow-ups.
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(30_000);
+      });
+      expect(retrieveLiveQueries).toHaveBeenCalledTimes(3);
+      expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
+        expect.any(Object),
+        'default',
+        undefined,
+        true
+      );
+    });
+
+    // Lands from a WLM View link and returns the number of requests once the landing fetches,
+    // which keep the group, have settled.
+    const landFromWlmViewLink = async (core: CoreStart) => {
+      (useLocation as jest.Mock).mockImplementation(
+        jest.requireActual('react-router-dom').useLocation
+      );
+      mockLiveQueries({ ok: true, response: { live_queries: [] } });
+      renderPage(core, ['/LiveQueries?wlmGroupId=ANALYTICS_WORKLOAD_GROUP']);
+      await waitFor(() =>
+        expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
+          expect.any(Object),
+          'default',
+          'ANALYTICS_WORKLOAD_GROUP',
+          true
+        )
+      );
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(100);
+      });
+      return (retrieveLiveQueries as jest.Mock).mock.calls.length;
+    };
+
+    const workloadGroupsRequestedSince = (requestCount: number) =>
+      (retrieveLiveQueries as jest.Mock).mock.calls
+        .slice(requestCount)
+        .map(([, , requestWlmGroupId]) => requestWlmGroupId);
+
+    const getBySubj = (subj: string) =>
+      document.querySelector(`[data-test-subj="${subj}"]`) as HTMLElement;
+
+    it('shows all workload groups again when the user refreshes with auto-refresh off', async () => {
+      const core = makeCore();
+      const landingRequests = await landFromWlmViewLink(core);
+
+      fireEvent.click(getBySubj('live-queries-autorefresh-toggle'));
+      await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(landingRequests + 1));
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(100);
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+      await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(landingRequests + 2));
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(60_000);
+      });
+      expect(workloadGroupsRequestedSince(landingRequests)).toEqual([undefined, undefined]);
+    });
+
+    it.each([
+      ['clicking Refresh', () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))],
+      [
+        'toggling Show finished queries',
+        () => fireEvent.click(getBySubj('live-queries-show-finished-toggle')),
+      ],
+      [
+        'changing the refresh interval',
+        () =>
+          fireEvent.change(getBySubj('live-queries-refresh-interval'), {
+            target: { value: '60000' },
+          }),
+      ],
+    ])(
+      'shows all workload groups again after %s before the first poll',
+      async (_action, userAction) => {
+        const core = makeCore();
+        const landingRequests = await landFromWlmViewLink(core);
+
+        userAction();
+        await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(landingRequests + 1));
+        expect(workloadGroupsRequestedSince(landingRequests)).toEqual([undefined]);
+      }
+    );
+
+    it('does not filter another data source by the workload group of a WLM View link', async () => {
+      const core = makeCore();
+      (useLocation as jest.Mock).mockImplementation(
+        jest.requireActual('react-router-dom').useLocation
+      );
+      mockLiveQueries({ ok: true, response: { live_queries: [] } });
+
+      renderWithDataSourcePicker(
+        core,
+        ['source-a', 'source-b'],
+        ['/LiveQueries?wlmGroupId=ANALYTICS_WORKLOAD_GROUP']
+      );
+      await waitFor(() =>
+        expect(retrieveLiveQueries).toHaveBeenCalledWith(
+          expect.any(Object),
+          'source-a',
+          'ANALYTICS_WORKLOAD_GROUP',
+          true
+        )
+      );
+
+      // Workload group ids belong to one cluster.
+      fireEvent.click(screen.getByRole('button', { name: 'Select source-b' }));
+      await waitFor(() =>
+        expect(retrieveLiveQueries).toHaveBeenCalledWith(
+          expect.any(Object),
+          'source-b',
+          undefined,
+          true
+        )
+      );
+      expect(retrieveLiveQueries).not.toHaveBeenCalledWith(
+        expect.any(Object),
+        'source-b',
+        'ANALYTICS_WORKLOAD_GROUP',
+        expect.anything()
+      );
+    });
   });
 
   it('formats time values correctly (small numbers)', async () => {
