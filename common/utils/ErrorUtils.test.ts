@@ -6,6 +6,7 @@
 import { ApiResponse, errors } from '@opensearch-project/opensearch';
 import { HttpFetchError } from '../../../../src/core/public/http/http_fetch_error';
 import {
+  getErrorMessage,
   getErrorStatusCode,
   isFailedResponse,
   isForbiddenError,
@@ -229,5 +230,108 @@ describe('ErrorUtils', () => {
   it('recognizes a resolved failure envelope', () => {
     expect(isFailedResponse({ ok: false, response: 'Failed' })).toBe(true);
     expect(isFailedResponse({ ok: true, response: {} })).toBe(false);
+  });
+
+  describe('getErrorMessage', () => {
+    const serverMessage = '[illegal_argument_exception] window size is invalid';
+
+    it.each([
+      [400, 'Bad Request'],
+      [500, 'Internal Server Error'],
+      // HTTP/2 responses have no status text.
+      [400, ''],
+    ])('prefers the server message over the %i status text %j', (statusCode, statusText) => {
+      const error = createHttpFetchError(statusCode, statusText, {
+        statusCode,
+        error: 'Bad Request',
+        message: serverMessage,
+      });
+
+      expect(getErrorMessage(error)).toBe(serverMessage);
+    });
+
+    it('falls back to the status text when the server sent no message', () => {
+      expect(getErrorMessage(createHttpFetchError(502, 'Bad Gateway'))).toBe('Bad Gateway');
+    });
+
+    // A response that is not JSON, such as a proxy's error page, leaves the raw text as the body.
+    it.each([
+      [
+        'an HTML',
+        '<html>\r\n<head><title>504 Gateway Time-out</title></head>\r\n<body>\r\n<center><h1>504 Gateway Time-out</h1></center>\r\n</body>\r\n</html>\r\n',
+      ],
+      ['a text', 'upstream request timeout'],
+    ])('does not return %s response body as the message', (_kind, body) => {
+      // HTTP/2 responses have no status text, so the caller's fallback applies.
+      expect(getErrorMessage(createHttpFetchError(504, '', body))).toBeUndefined();
+      expect(getErrorMessage(createHttpFetchError(504, 'Gateway Time-out', body))).toBe(
+        'Gateway Time-out'
+      );
+    });
+
+    it.each([
+      ['with', createErrorBody('illegal_argument_exception', 'window size is invalid', 400)],
+      [
+        'without',
+        { error: { type: 'illegal_argument_exception', reason: 'window size is invalid' } },
+      ],
+    ])('prefers the OpenSearch reason of a response error %s a root cause', (_kind, body) => {
+      expect(getErrorMessage(createResponseError(400, body))).toBe('window size is invalid');
+    });
+
+    it.each([
+      [
+        'a legacy client error',
+        {
+          statusCode: 400,
+          message: serverMessage,
+          body: createErrorBody('illegal_argument_exception', 'window size is invalid', 400),
+        },
+        serverMessage,
+      ],
+      [
+        'a data source error',
+        {
+          statusCode: 400,
+          message: `Data Source Error: ${serverMessage}`,
+          body: createErrorBody('illegal_argument_exception', 'window size is invalid', 400),
+        },
+        `Data Source Error: ${serverMessage}`,
+      ],
+      [
+        'a failure envelope',
+        { ok: false, error: 'Live queries unavailable' },
+        'Live queries unavailable',
+      ],
+      [
+        'a failure envelope with a string response',
+        { ok: false, response: 'Unable to update settings' },
+        'Unable to update settings',
+      ],
+      ['a plain error', new Error('Service unavailable'), 'Service unavailable'],
+    ])('keeps the message of %s', (_description, error, expectedMessage) => {
+      expect(getErrorMessage(error)).toBe(expectedMessage);
+    });
+
+    it.each(['', '   '])('skips the blank message %j', (message) => {
+      expect(getErrorMessage({ message, error: 'Service unavailable' })).toBe(
+        'Service unavailable'
+      );
+      expect(getErrorMessage(new Error(message))).toBeUndefined();
+    });
+
+    it('still detects a security exception whose reason is preferred', () => {
+      const error = createResponseError(
+        403,
+        createErrorBody(
+          'security_exception',
+          'no permissions for [cluster:monitor/state] and User [name=alice, backend_roles=[], requestedTenant=null]',
+          403
+        )
+      );
+
+      expect(isSecurityExceptionError(error)).toBe(true);
+      expect(isForbiddenError(error)).toBe(true);
+    });
   });
 });

@@ -10,17 +10,23 @@ const asErrorRecord = (value: unknown): ErrorRecord | undefined =>
 
 const getProperty = (value: unknown, property: string): unknown => asErrorRecord(value)?.[property];
 
-const getErrorContainers = (error: unknown): unknown[] => {
+const getErrorContainers = (error: unknown, includeRawBodies = true): unknown[] => {
   const meta = getProperty(error, 'meta');
   const response = getProperty(error, 'response');
+  // A string body is the raw response, such as a proxy's HTML error page. It can help identify
+  // an error but is not a message to show.
+  const getBody = (container: unknown) => {
+    const body = getProperty(container, 'body');
+    return includeRawBodies || typeof body !== 'string' ? body : undefined;
+  };
 
   return [
     error,
     meta,
-    getProperty(meta, 'body'),
-    getProperty(error, 'body'),
+    getBody(meta),
+    getBody(error),
     response,
-    getProperty(response, 'body'),
+    getBody(response),
     getProperty(response, 'response'),
   ].filter((container) => container != null);
 };
@@ -33,10 +39,10 @@ const getSecurityExceptionType = (error: unknown): string | undefined => {
   }
 };
 
-const getErrorMessages = (error: unknown): string[] => {
+const getErrorMessages = (error: unknown, includeRawBodies = true): string[] => {
   const messages: string[] = [];
 
-  for (const container of getErrorContainers(error)) {
+  for (const container of getErrorContainers(error, includeRawBodies)) {
     if (typeof container === 'string') {
       messages.push(container);
       continue;
@@ -55,7 +61,19 @@ const getErrorMessages = (error: unknown): string[] => {
   return messages;
 };
 
-export const getErrorMessage = (error: unknown): string | undefined => getErrorMessages(error)[0];
+// Some errors carry only a generic top-level message. In the browser, core.http rejects with an
+// HttpFetchError whose message is the HTTP status text, while body.message holds the server's
+// message. On the server, an opensearch-js ResponseError keeps the OpenSearch reason in meta.body.
+const getBackendMessages = (error: unknown): unknown[] => [
+  getProperty(getProperty(error, 'body'), 'message'),
+  getProperty(getProperty(getProperty(getProperty(error, 'meta'), 'body'), 'error'), 'reason'),
+];
+
+const hasText = (message: unknown): message is string =>
+  typeof message === 'string' && message.trim() !== '';
+
+export const getErrorMessage = (error: unknown): string | undefined =>
+  [...getBackendMessages(error), ...getErrorMessages(error, false)].find(hasText);
 
 export const getErrorStatusCode = (error: unknown): number | undefined => {
   for (const container of getErrorContainers(error)) {
