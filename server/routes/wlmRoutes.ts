@@ -5,6 +5,8 @@
 
 import { schema } from '@osd/config-schema';
 import { IRouter } from '../../../../src/core/server';
+import { QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE } from '../../common/constants';
+import { isSecurityExceptionError } from '../../common/utils/ErrorUtils';
 
 const wlmSettingsBodySchema = schema.maybe(
   schema.recordOf(
@@ -49,13 +51,15 @@ export function defineWlmRoutes(router: IRouter, dataSourceEnabled: boolean) {
         }
         return response.ok({ body: stats });
       } catch (error: any) {
-        context.queryInsights.logger.error(`Failed to fetch WLM stats: ${error.message}`, {
-          error,
-        });
+        // Live Queries polls this route. A security exception names the user.
+        const reason = isSecurityExceptionError(error)
+          ? QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE
+          : error.message;
+        context.wlm_plugin.logger.error(`Failed to fetch WLM stats: ${reason}`);
         return response.customError({
           statusCode: error.statusCode || 500,
           body: {
-            message: `Failed to fetch WLM stats: ${error.message}`,
+            message: `Failed to fetch WLM stats: ${reason}`,
           },
         });
       }
@@ -121,9 +125,13 @@ export function defineWlmRoutes(router: IRouter, dataSourceEnabled: boolean) {
         }
         return response.ok({ body: result });
       } catch (error: any) {
+        // Top N and Live Queries call this route on load. A security exception names the user.
+        const reason = isSecurityExceptionError(error)
+          ? QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE
+          : error.message;
         return response.customError({
           statusCode: error.statusCode || 500,
-          body: { message: `Failed to fetch workload groups: ${error.message}` },
+          body: { message: `Failed to fetch workload groups: ${reason}` },
         });
       }
     }

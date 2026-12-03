@@ -638,6 +638,123 @@ describe('settings update cluster blocks', () => {
   });
 });
 
+describe('probe and helper route permission errors', () => {
+  const loggerError = jest.fn();
+  const logger = { error: loggerError } as unknown as Logger;
+  const securityBody = createErrorBody(
+    'security_exception',
+    'no permissions for [cluster:monitor/state] and User [name=alice, backend_roles=[analyst], requestedTenant=__user__]',
+    403
+  );
+  const unavailableBody = createErrorBody(
+    'cluster_manager_not_discovered_exception',
+    'no cluster manager',
+    503
+  );
+  let consoleError: jest.SpyInstance;
+
+  // Include the message, stack, and properties of logged errors.
+  const serializeCalls = (calls: unknown[][]) =>
+    JSON.stringify(calls, (_key, value) =>
+      value instanceof Error ? { ...value, message: value.message, stack: value.stack } : value
+    );
+
+  // Every client rejects with the given error, so the test covers whichever one the route calls.
+  const createRejectingContext = (error: unknown) => ({
+    ...createContext(jest.fn().mockRejectedValue(error), jest.fn().mockRejectedValue(error)),
+    core: {
+      opensearch: {
+        client: {
+          asCurrentUser: {
+            info: jest.fn().mockRejectedValue(error),
+          },
+        },
+      },
+    },
+  });
+
+  const routes: Array<
+    [string, boolean, Record<string, string>, (status: number, body: unknown) => unknown]
+  > = [
+    ['GET /api/cat/plugins', false, {}, createLegacyError],
+    ['GET /api/cat/plugins', true, { dataSourceId: 'data-source-id' }, createLegacyDataSourceError],
+    ['GET /api/snapshot/repositories', false, {}, createLegacyError],
+    [
+      'GET /api/snapshot/repositories',
+      true,
+      { dataSourceId: 'data-source-id' },
+      createLegacyDataSourceError,
+    ],
+    ['GET /api/cluster/version', false, {}, createResponseError],
+  ];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    consoleError.mockRestore();
+  });
+
+  it.each(routes)(
+    'sanitizes a security exception from %s (data source enabled: %s)',
+    async (route, dataSourceEnabled, query, createError) => {
+      const { handlers, router } = createRouter();
+      const context = createRejectingContext(createError(403, securityBody));
+      const response = createResponse();
+      defineRoutes(router, dataSourceEnabled, logger);
+
+      await handlers[route](context, { query }, response);
+
+      expect(response.customError).toHaveBeenCalledWith({
+        statusCode: 403,
+        body: {
+          message: QUERY_INSIGHTS_ACCESS_DENIED_TITLE,
+        },
+      });
+      expect(JSON.stringify(response.customError.mock.calls)).not.toContain('alice');
+      expect(serializeCalls(loggerError.mock.calls)).not.toContain('alice');
+      expect(serializeCalls(consoleError.mock.calls)).not.toContain('alice');
+    }
+  );
+
+  it.each(routes)(
+    'keeps the status of other errors from %s (data source enabled: %s)',
+    async (route, dataSourceEnabled, query, createError) => {
+      const { handlers, router } = createRouter();
+      const error = createError(503, unavailableBody) as Error;
+      const context = createRejectingContext(error);
+      const response = createResponse();
+      defineRoutes(router, dataSourceEnabled, logger);
+
+      await handlers[route](context, { query }, response);
+
+      expect(response.customError).toHaveBeenCalledWith({
+        statusCode: 503,
+        body: {
+          message: expect.stringContaining('no cluster manager'),
+        },
+      });
+    }
+  );
+
+  it('sanitizes an inconclusive security health failure', async () => {
+    const { handlers, router } = createRouter();
+    const context = createRejectingContext(
+      createLegacyError(500, { ...securityBody, status: 500 })
+    );
+    const response = createResponse();
+    defineRoutes(router, false, logger);
+
+    await handlers['GET /api/_plugins/_security/health'](context, { query: {} }, response);
+
+    expect(response.ok).toHaveBeenCalledWith({
+      body: { ok: false, error: QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE },
+    });
+  });
+});
+
 const registerSecurityHealthRoute = (dataSourceEnabled: boolean) => {
   const { handlers, router } = createRouter();
   defineRoutes(router, dataSourceEnabled, {} as Logger);

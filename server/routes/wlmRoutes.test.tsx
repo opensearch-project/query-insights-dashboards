@@ -3,10 +3,34 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { errors as LegacyErrors } from 'elasticsearch';
+import { DataSourceError } from '../../../../src/plugins/data_source/common/data_sources/error';
+import { QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE } from '../../common/constants';
 import { defineWlmRoutes } from './wlmRoutes';
 import '@testing-library/jest-dom';
 
 type Handler = (ctx: any, req: any, res: any) => Promise<any> | any;
+
+const AuthorizationException = LegacyErrors.AuthorizationException as unknown as new (
+  error: unknown,
+  metadata: { statusCode: number }
+) => Error;
+
+// What the legacy client rejects with when the security plugin denies a request. The message is
+// built from the reason, which names the user.
+const createLegacySecurityError = () => {
+  const reason =
+    'no permissions for [cluster:admin/opensearch/wlm/workload_group/get] and User [name=alice, backend_roles=[analyst], requestedTenant=__user__]';
+  const error = {
+    root_cause: [{ type: 'security_exception', reason }],
+    type: 'security_exception',
+    reason,
+  };
+  return Object.assign(new AuthorizationException(error, { statusCode: 403 }), {
+    body: { error, status: 403 },
+    status: 403,
+  });
+};
 
 const expectNoMeta = (body: any) => {
   expect(body).toBeDefined();
@@ -42,8 +66,10 @@ describe.each<[boolean]>([[true], [false]])(
       const mockDsGetSettings = jest.fn();
       const mockCoreGetSettings = jest.fn();
 
+      // The plugin registers its logger and WLM client under wlm_plugin.
       const ctx = {
         wlm_plugin: {
+          logger: { error: jest.fn() },
           wlmClient: {
             asScoped: jest.fn(() => ({ callAsCurrentUser: mockWlmCall })),
           },
@@ -58,7 +84,6 @@ describe.each<[boolean]>([[true], [false]])(
             },
           },
         },
-        queryInsights: { logger: { error: jest.fn() } },
       };
 
       return { ctx, mockWlmCall, mockDsCallAPI, mockDsGetSettings, mockCoreGetSettings };
@@ -123,6 +148,41 @@ describe.each<[boolean]>([[true], [false]])(
       const body = res.ok.mock.calls[0][0].body;
       expect(body).toEqual({ nodes: { n1: {} } });
       expectNoMeta(body);
+    });
+
+    test('GET /api/_wlm/stats hides the user of a permission error', async () => {
+      const handler = REG['GET /api/_wlm/stats'];
+      const { ctx, mockWlmCall, mockDsCallAPI } = makeCtx();
+      const res = makeRes();
+      const error = createLegacySecurityError();
+
+      mockWlmCall.mockRejectedValue(error);
+      mockDsCallAPI.mockRejectedValue(new DataSourceError(error));
+
+      await handler(ctx, { query: { dataSourceId: 'ds-1' } }, res);
+
+      const message = `Failed to fetch WLM stats: ${QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE}`;
+      expect(res.customError).toHaveBeenCalledWith({ statusCode: 403, body: { message } });
+      expect(ctx.wlm_plugin.logger.error).toHaveBeenCalledWith(message);
+      expect(
+        JSON.stringify([res.customError.mock.calls, ctx.wlm_plugin.logger.error.mock.calls])
+      ).not.toContain('User [');
+    });
+
+    test('GET /api/_wlm/stats keeps the message of other errors', async () => {
+      const handler = REG['GET /api/_wlm/stats'];
+      const { ctx, mockWlmCall, mockDsCallAPI } = makeCtx();
+      const res = makeRes();
+      const error = Object.assign(new Error('No living connections'), { statusCode: 503 });
+
+      mockWlmCall.mockRejectedValue(error);
+      mockDsCallAPI.mockRejectedValue(error);
+
+      await handler(ctx, { query: { dataSourceId: 'ds-1' } }, res);
+
+      const message = 'Failed to fetch WLM stats: No living connections';
+      expect(res.customError).toHaveBeenCalledWith({ statusCode: 503, body: { message } });
+      expect(ctx.wlm_plugin.logger.error).toHaveBeenCalledWith(message);
     });
 
     //
@@ -215,6 +275,43 @@ describe.each<[boolean]>([[true], [false]])(
       const body = res.ok.mock.calls[0][0].body;
       expect(body).toEqual({ workload_groups: [{ name: 'DEFAULT_WORKLOAD_GROUP' }] });
       expectNoMeta(body);
+    });
+
+    test('GET /api/_wlm/workload_group hides the user of a permission error', async () => {
+      const handler = REG['GET /api/_wlm/workload_group'];
+      const { ctx, mockWlmCall, mockDsCallAPI } = makeCtx();
+      const res = makeRes();
+      const error = createLegacySecurityError();
+
+      mockWlmCall.mockRejectedValue(error);
+      mockDsCallAPI.mockRejectedValue(new DataSourceError(error));
+
+      await handler(ctx, { query: { dataSourceId: 'ds-1' } }, res);
+
+      expect(res.customError).toHaveBeenCalledWith({
+        statusCode: 403,
+        body: {
+          message: `Failed to fetch workload groups: ${QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE}`,
+        },
+      });
+      expect(JSON.stringify(res.customError.mock.calls)).not.toContain('User [');
+    });
+
+    test('GET /api/_wlm/workload_group keeps the message of other errors', async () => {
+      const handler = REG['GET /api/_wlm/workload_group'];
+      const { ctx, mockWlmCall, mockDsCallAPI } = makeCtx();
+      const res = makeRes();
+      const error = Object.assign(new Error('No living connections'), { statusCode: 503 });
+
+      mockWlmCall.mockRejectedValue(error);
+      mockDsCallAPI.mockRejectedValue(error);
+
+      await handler(ctx, { query: { dataSourceId: 'ds-1' } }, res);
+
+      expect(res.customError).toHaveBeenCalledWith({
+        statusCode: 503,
+        body: { message: 'Failed to fetch workload groups: No living connections' },
+      });
     });
 
     //

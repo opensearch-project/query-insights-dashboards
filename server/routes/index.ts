@@ -512,13 +512,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           },
         });
       } catch (error) {
-        console.error('Unable to get cluster version: ', error);
-        return response.customError({
-          statusCode: error.statusCode ?? 500,
-          body: {
-            message: error.message || 'Internal server error',
-          },
-        });
+        return queryInsightsErrorResponse(response, logger, 'Unable to get cluster version', error);
       }
     }
   );
@@ -621,11 +615,12 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           return response.ok({ body: { ok: true, response: res } });
         }
       } catch (error) {
-        console.error('Unable to get snapshot repositories: ', error);
-        return response.customError({
-          statusCode: error.statusCode ?? 500,
-          body: { message: error.message || 'Internal server error' },
-        });
+        return queryInsightsErrorResponse(
+          response,
+          logger,
+          'Unable to get snapshot repositories',
+          error
+        );
       }
     }
   );
@@ -654,11 +649,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           return response.ok({ body: { ok: true, response: res } });
         }
       } catch (error) {
-        console.error('Unable to get cat plugins: ', error);
-        return response.customError({
-          statusCode: error.statusCode ?? 500,
-          body: { message: error.message || 'Internal server error' },
-        });
+        return queryInsightsErrorResponse(response, logger, 'Unable to get cat plugins', error);
       }
     }
   );
@@ -729,7 +720,14 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
             body: { ok: true, available: isHealthBodyAvailable(errorBody), response: errorBody },
           });
         }
-        return response.ok({ body: { ok: false, error: error?.message ?? String(error) } });
+        return response.ok({
+          body: {
+            ok: false,
+            error: isSecurityExceptionError(error)
+              ? QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE
+              : (error?.message ?? String(error)),
+          },
+        });
       }
     }
   );
