@@ -31,6 +31,12 @@ interface MockConfigurationProps {
   latencySettings: {
     currTopN: string;
   };
+  cpuSettings: {
+    isEnabled: boolean;
+  };
+  memorySettings: {
+    isEnabled: boolean;
+  };
 }
 
 let mockConfigurationProps: MockConfigurationProps | undefined;
@@ -349,6 +355,95 @@ describe('TopNQueries Component', () => {
     expect(mockConfigurationProps?.latencySettings.currTopN).toBe('7');
   });
 
+  it('does not leave the other data source settings when a save finishes during a switch back', async () => {
+    const settingsResponse = (topNSize: string, otherMetricsEnabled: boolean) => ({
+      response: {
+        persistent: {
+          search: {
+            insights: {
+              top_queries: {
+                latency: { enabled: 'true', top_n_size: topNSize, window_size: '1h' },
+                cpu: { enabled: String(otherMetricsEnabled), window_size: '1h' },
+                memory: { enabled: String(otherMetricsEnabled), window_size: '1h' },
+              },
+            },
+          },
+        },
+      },
+    });
+    const sourceAReRead = createDeferred<ReturnType<typeof settingsResponse>>();
+    const updateRequest = createDeferred<{ ok: boolean }>();
+    let sourceATopN = '10';
+    let sourceASettingsReads = 0;
+    (mockCore.http.get as jest.Mock).mockImplementation((endpoint, options) => {
+      if (endpoint === '/api/settings') {
+        if (options.query.dataSourceId === 'source-b') {
+          return Promise.resolve(settingsResponse('20', false));
+        }
+        sourceASettingsReads += 1;
+        return sourceASettingsReads === 2
+          ? sourceAReRead.promise
+          : Promise.resolve(settingsResponse(sourceATopN, true));
+      }
+      return Promise.resolve({ response: { top_queries: [] } });
+    });
+    (mockCore.http.put as jest.Mock).mockReturnValue(updateRequest.promise);
+    const selectSource = (id: string) =>
+      window.history.replaceState(
+        {},
+        '',
+        `/?dataSource=${encodeURIComponent(JSON.stringify({ id, label: id }))}`
+      );
+    selectSource('source-a');
+
+    renderTopNQueries(CONFIGURATION);
+    await waitFor(() => expect(mockConfigurationProps?.configurationLoadState).toBe('ready'));
+    expect(mockConfigurationProps?.cpuSettings.isEnabled).toBe(true);
+
+    let savePromise: Promise<void>;
+    await act(async () => {
+      savePromise = mockConfigurationProps!.configInfo(false, true, 'latency', '7', '1', 'HOURS');
+      await Promise.resolve();
+    });
+
+    selectSource('source-b');
+    await act(async () => {
+      await mockConfigurationProps!.onDataSourceChange();
+    });
+    expect(mockConfigurationProps?.cpuSettings.isEnabled).toBe(false);
+
+    selectSource('source-a');
+    let switchBackPromise: Promise<void>;
+    act(() => {
+      switchBackPromise = Promise.resolve(mockConfigurationProps!.onDataSourceChange());
+    });
+    await waitFor(() => expect(sourceASettingsReads).toBe(2));
+    (mockCore.http.get as jest.Mock).mockClear();
+
+    await act(async () => {
+      sourceATopN = '7';
+      updateRequest.resolve({ ok: true });
+      await savePromise!;
+    });
+    await act(async () => {
+      sourceAReRead.resolve(settingsResponse('10', true));
+      await switchBackPromise!;
+    });
+
+    await waitFor(() => expect(mockConfigurationProps?.configurationLoadState).toBe('ready'));
+    expect(mockConfigurationProps?.latencySettings.currTopN).toBe('7');
+    expect(mockConfigurationProps?.cpuSettings.isEnabled).toBe(true);
+    expect(mockConfigurationProps?.memorySettings.isEnabled).toBe(true);
+    for (const metric of ['latency', 'cpu', 'memory']) {
+      expect(mockCore.http.get).toHaveBeenCalledWith(
+        `/api/top_queries/${metric}`,
+        expect.objectContaining({
+          query: expect.objectContaining({ dataSourceId: 'source-a' }),
+        })
+      );
+    }
+  });
+
   it('serializes saves for one data source so the newest save wins', async () => {
     const settingsResponse = {
       response: {
@@ -597,10 +692,11 @@ describe('TopNQueries Component', () => {
     });
     const sourceAUpdate = createDeferred<{ ok: boolean }>();
     const sourceBUpdate = createDeferred<{ ok: boolean }>();
+    let sourceATopN = '10';
     (mockCore.http.get as jest.Mock).mockImplementation((endpoint, options) => {
       if (endpoint === '/api/settings') {
         return Promise.resolve(
-          settingsResponse(options.query.dataSourceId === 'source-b' ? '20' : '10')
+          settingsResponse(options.query.dataSourceId === 'source-b' ? '20' : sourceATopN)
         );
       }
       return Promise.resolve({ response: { top_queries: [] } });
@@ -663,6 +759,7 @@ describe('TopNQueries Component', () => {
     });
 
     await act(async () => {
+      sourceATopN = '7';
       sourceAUpdate.resolve({ ok: true });
       await sourceASave!;
     });

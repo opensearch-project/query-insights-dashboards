@@ -573,6 +573,7 @@ const TopNQueries = ({
       } else {
         const requestDataSourceId = getDataSourceFromUrl().id;
         const requestDataSourceKey = requestDataSourceId ?? '';
+        const requestDataSourceChangeId = latestDataSourceChangeId.current;
         const queryParams: Record<string, any> = {
           metric,
           enabled,
@@ -615,6 +616,13 @@ const TopNQueries = ({
               );
             }
             if (requestDataSourceKey !== getUrlDataSourceId()) {
+              return;
+            }
+            if (requestDataSourceChangeId !== latestDataSourceChangeId.current) {
+              // The user switched away and back while this save was pending. Applying its values
+              // would keep the other data source's values for the rest of the settings, so read
+              // the saved settings again instead and let that read win.
+              setTopQueriesRefreshId((refreshId) => refreshId + 1);
               return;
             }
 
