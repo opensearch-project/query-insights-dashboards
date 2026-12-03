@@ -62,6 +62,7 @@ import { validateConfiguration } from './configurationValidation';
 import RegisterRepositoryFlyout from './Components/RegisterRepositoryFlyout';
 import { QueryInsightsAccessDenied } from '../../components/QueryInsightsAccessDenied';
 import { getErrorMessage, isForbiddenError } from '../../../common/utils/ErrorUtils';
+import { sharedDataSourceState } from '../../shared-state';
 
 type ConfigInfo = (
   get: boolean,
@@ -133,11 +134,19 @@ const Configuration = ({
   const latestPluginRequestId = useRef(0);
   const latestRepositoryRequestId = useRef(0);
   const latestSaveRequestId = useRef(0);
+  const isMounted = useRef(true);
   const settingsDataSourceChanged = useRef(false);
   if (selectedDataSourceId.current !== dataSourceId) {
     selectedDataSourceId.current = dataSourceId;
     settingsDataSourceChanged.current = true;
   }
+
+  useEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     latestPluginRequestId.current += 1;
@@ -433,6 +442,7 @@ const Configuration = ({
   const saveConfiguration = async () => {
     const requestId = ++latestSaveRequestId.current;
     const requestDataSourceId = dataSourceId;
+    const requestDataSourceLabel = dataSource?.label;
     const isCurrentRequest = () =>
       requestId === latestSaveRequestId.current &&
       requestDataSourceId === selectedDataSourceId.current;
@@ -458,18 +468,25 @@ const Configuration = ({
       }
       core.notifications.toasts.addSuccess('Saved Query Insights settings.');
     } catch (error) {
-      if (!isCurrentRequest()) {
-        return;
-      }
+      // Show failures even after the user leaves this page or picks another data source, so that
+      // a save that did not go through is not mistaken for a saved one. Toasts outlive the page.
+      // After this page unmounts, the shared state keeps following the pickers on other pages.
+      const currentDataSourceId = isMounted.current
+        ? selectedDataSourceId.current
+        : sharedDataSourceState.getDataSource().id || '';
+      const unsavedDataSource =
+        requestDataSourceId !== currentDataSourceId && requestDataSourceLabel
+          ? `Settings for ${requestDataSourceLabel} were not saved. `
+          : '';
       if (isForbiddenError(error)) {
         core.notifications.toasts.addDanger({
           title: QUERY_INSIGHTS_SETTINGS_UPDATE_DENIED_TITLE,
-          text: QUERY_INSIGHTS_SETTINGS_UPDATE_DENIED_DESCRIPTION,
+          text: `${unsavedDataSource}${QUERY_INSIGHTS_SETTINGS_UPDATE_DENIED_DESCRIPTION}`,
         });
       } else {
         core.notifications.toasts.addDanger({
           title: QUERY_INSIGHTS_SETTINGS_UPDATE_FAILED_MESSAGE,
-          text: getErrorMessage(error) ?? 'Refresh the page and try again.',
+          text: `${unsavedDataSource}${getErrorMessage(error) ?? 'Refresh the page and try again.'}`,
         });
       }
     } finally {

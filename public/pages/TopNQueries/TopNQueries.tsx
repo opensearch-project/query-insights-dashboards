@@ -597,14 +597,9 @@ const TopNQueries = ({
         const save = previousSave
           .catch(() => undefined)
           .then(async () => {
-            if (!isMounted.current) {
-              return;
-            }
-
+            // Send a queued save even after unmounting, because the user asked for it. Its
+            // failure then rejects, so that Configuration reports it.
             const response = await core.http.put('/api/update_settings', { query: queryParams });
-            if (!isMounted.current) {
-              return;
-            }
             if (isForbiddenError(response)) {
               throw Object.assign(new Error(QUERY_INSIGHTS_SETTINGS_UPDATE_DENIED_TITLE), {
                 statusCode: 403,
@@ -614,6 +609,10 @@ const TopNQueries = ({
               throw new Error(
                 getErrorMessage(response) ?? QUERY_INSIGHTS_SETTINGS_UPDATE_FAILED_MESSAGE
               );
+            }
+            // Failures are reported above even after unmounting. A success has nothing to update.
+            if (!isMounted.current) {
+              return;
             }
             if (requestDataSourceKey !== getUrlDataSourceId()) {
               return;

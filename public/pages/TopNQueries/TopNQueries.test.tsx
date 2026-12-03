@@ -772,6 +772,97 @@ describe('TopNQueries Component', () => {
     expect(mockConfigurationProps?.latencySettings.currTopN).toBe('7');
   });
 
+  it('rejects a save whose failure arrives after Query Insights unmounts', async () => {
+    const settingsResponse = {
+      response: {
+        persistent: {
+          search: {
+            insights: {
+              top_queries: {
+                latency: { enabled: 'true', top_n_size: '10', window_size: '1h' },
+              },
+            },
+          },
+        },
+      },
+    };
+    const updateRequest = createDeferred<{ ok: boolean; response?: string }>();
+    (mockCore.http.get as jest.Mock).mockImplementation((endpoint) =>
+      Promise.resolve(
+        endpoint === '/api/settings' ? settingsResponse : { response: { top_queries: [] } }
+      )
+    );
+    (mockCore.http.put as jest.Mock).mockReturnValue(updateRequest.promise);
+
+    const { unmount } = renderTopNQueries(CONFIGURATION);
+    await waitFor(() => expect(mockConfigurationProps?.configurationLoadState).toBe('ready'));
+
+    let savePromise: Promise<void>;
+    await act(async () => {
+      savePromise = mockConfigurationProps!.configInfo(
+        false,
+        true,
+        'latency',
+        '7',
+        '10',
+        'MINUTES'
+      );
+      await Promise.resolve();
+    });
+    unmount();
+
+    updateRequest.resolve({ ok: false, response: 'Unable to update settings' });
+    await expect(savePromise!).rejects.toThrow('Unable to update settings');
+  });
+
+  it('sends a queued save after Query Insights unmounts and rejects with its failure', async () => {
+    const settingsResponse = {
+      response: {
+        persistent: {
+          search: {
+            insights: {
+              top_queries: {
+                latency: { enabled: 'true', top_n_size: '10', window_size: '1h' },
+              },
+            },
+          },
+        },
+      },
+    };
+    const firstUpdate = createDeferred<{ ok: boolean }>();
+    const secondUpdate = createDeferred<{ ok: boolean; response?: string }>();
+    (mockCore.http.get as jest.Mock).mockImplementation((endpoint) =>
+      Promise.resolve(
+        endpoint === '/api/settings' ? settingsResponse : { response: { top_queries: [] } }
+      )
+    );
+    (mockCore.http.put as jest.Mock)
+      .mockReturnValueOnce(firstUpdate.promise)
+      .mockReturnValueOnce(secondUpdate.promise);
+
+    const { unmount } = renderTopNQueries(CONFIGURATION);
+    await waitFor(() => expect(mockConfigurationProps?.configurationLoadState).toBe('ready'));
+
+    let firstSave: Promise<void>;
+    let secondSave: Promise<void>;
+    await act(async () => {
+      firstSave = mockConfigurationProps!.configInfo(false, true, 'latency', '7', '10', 'MINUTES');
+      secondSave = mockConfigurationProps!.configInfo(false, true, 'latency', '9', '10', 'MINUTES');
+      await Promise.resolve();
+    });
+    unmount();
+
+    firstUpdate.resolve({ ok: true });
+    await firstSave!;
+    await waitFor(() => expect(mockCore.http.put).toHaveBeenCalledTimes(2));
+    expect(mockCore.http.put).toHaveBeenLastCalledWith('/api/update_settings', {
+      query: expect.objectContaining({ metric: 'latency', top_n_size: '9' }),
+    });
+
+    secondUpdate.resolve({ ok: false, response: 'Unable to update settings' });
+    await expect(secondSave!).rejects.toThrow('Unable to update settings');
+  });
+
   it('applies a successful settings save after leaving and returning to Configuration', async () => {
     const settingsResponse = {
       response: {

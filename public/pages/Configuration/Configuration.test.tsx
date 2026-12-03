@@ -9,6 +9,7 @@ import '@testing-library/jest-dom';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import Configuration from './Configuration';
 import { DataSourceContext } from '../TopNQueries/TopNQueries';
+import { sharedDataSourceState } from '../../shared-state';
 import { TIME_UNITS_TEXT, EXPORTER_TYPE } from '../../../common/constants';
 import * as constants from '../../../common/constants';
 import {
@@ -83,10 +84,12 @@ const mockDataSourceContext = {
 
 const createDeferred = <T,>() => {
   let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((promiseResolve) => {
+  let reject: (reason?: unknown) => void = () => undefined;
+  const promise = new Promise<T>((promiseResolve, promiseReject) => {
     resolve = promiseResolve;
+    reject = promiseReject;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 };
 
 let currentLocationPath = '';
@@ -147,6 +150,8 @@ describe('Configuration Component', () => {
     mockConfigInfo.mockResolvedValue(undefined);
     mockOnDataSourceChange.mockResolvedValue(undefined);
     currentLocationPath = '';
+    // Query Insights keeps the shared state on the selected data source.
+    sharedDataSourceState.setDataSource(mockDataSourceContext.dataSource);
   });
 
   it('renders with default settings', () => {
@@ -279,6 +284,110 @@ describe('Configuration Component', () => {
       await secondSave.promise;
     });
     expect(mockCoreStart.notifications.toasts.addSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a save failure that settles after leaving Configuration', async () => {
+    const forbiddenSave = createDeferred<void>();
+    const failedSave = createDeferred<void>();
+    const consoleError = jest.spyOn(console, 'error');
+    const configInfo = jest
+      .fn()
+      .mockReturnValueOnce(forbiddenSave.promise)
+      .mockReturnValueOnce(failedSave.promise);
+
+    const saveAndLeave = async () => {
+      const { unmount } = renderConfiguration({ configInfo });
+      fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '7' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(configInfo).toHaveBeenCalled());
+      unmount();
+    };
+
+    await saveAndLeave();
+    await act(async () => {
+      forbiddenSave.reject({
+        statusCode: 403,
+        body: { message: '[security_exception] no permissions for cluster settings' },
+      });
+      await forbiddenSave.promise.catch(() => undefined);
+    });
+    expect(mockCoreStart.notifications.toasts.addDanger).toHaveBeenLastCalledWith({
+      title: "You don't have permission to update Query Insights settings.",
+      text: 'Ask your administrator to grant the required cluster settings update permission.',
+    });
+
+    await saveAndLeave();
+    await act(async () => {
+      failedSave.reject(new Error('Network error'));
+      await failedSave.promise.catch(() => undefined);
+    });
+    expect(mockCoreStart.notifications.toasts.addDanger).toHaveBeenLastCalledWith({
+      title: 'Unable to update Query Insights settings.',
+      text: 'Network error',
+    });
+    expect(mockCoreStart.notifications.toasts.addDanger).toHaveBeenCalledTimes(2);
+    expect(mockCoreStart.notifications.toasts.addSuccess).not.toHaveBeenCalled();
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
+  it('names the data source of a save that fails after leaving Configuration and picking another one', async () => {
+    const sourceA = { id: 'source-a', label: 'Source A' };
+    const sourceASave = createDeferred<void>();
+    const configInfo = jest.fn().mockReturnValue(sourceASave.promise);
+    sharedDataSourceState.setDataSource(sourceA);
+    const { unmount } = renderConfiguration({
+      configInfo,
+      dataSourceContext: { dataSource: sourceA, setDataSource: jest.fn() },
+    });
+
+    fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '7' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(configInfo).toHaveBeenCalledTimes(1));
+    unmount();
+    // The user then picks Source B on another tab, and the pickers share that selection.
+    sharedDataSourceState.setDataSource({ id: 'source-b', label: 'Source B' });
+
+    await act(async () => {
+      sourceASave.reject({ statusCode: 500, body: { message: 'Internal server error' } });
+      await sourceASave.promise.catch(() => undefined);
+    });
+
+    expect(mockCoreStart.notifications.toasts.addDanger).toHaveBeenCalledWith({
+      title: 'Unable to update Query Insights settings.',
+      text: 'Settings for Source A were not saved. Internal server error',
+    });
+    expect(mockCoreStart.notifications.toasts.addSuccess).not.toHaveBeenCalled();
+  });
+
+  it('names the data source of a save that fails after picking another one', async () => {
+    const sourceASave = createDeferred<void>();
+    const configInfo = jest.fn().mockReturnValue(sourceASave.promise);
+    const sourceAContext = {
+      dataSource: { id: 'source-a', label: 'Source A' },
+      setDataSource: jest.fn(),
+    };
+    const sourceBContext = {
+      dataSource: { id: 'source-b', label: 'Source B' },
+      setDataSource: jest.fn(),
+    };
+    const { rerender } = renderConfiguration({ configInfo, dataSourceContext: sourceAContext });
+
+    fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '7' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(configInfo).toHaveBeenCalledTimes(1));
+    rerender(getConfigurationView({ configInfo, dataSourceContext: sourceBContext }));
+
+    await act(async () => {
+      sourceASave.reject({ statusCode: 500, body: { message: 'Internal server error' } });
+      await sourceASave.promise.catch(() => undefined);
+    });
+
+    expect(mockCoreStart.notifications.toasts.addDanger).toHaveBeenCalledWith({
+      title: 'Unable to update Query Insights settings.',
+      text: 'Settings for Source A were not saved. Internal server error',
+    });
+    expect(mockCoreStart.notifications.toasts.addSuccess).not.toHaveBeenCalled();
   });
 
   it('keeps unsaved values and shows a permission error when saving is forbidden', async () => {
