@@ -17,6 +17,7 @@ import {
 import {
   getErrorMessage,
   getErrorStatusCode,
+  getMissingPermissions,
   isFailedResponse,
   isForbiddenError,
   isSecurityExceptionError,
@@ -35,10 +36,13 @@ const queryInsightsErrorResponse = (
   const securityException = isSecurityExceptionError(error);
   const responseStatusCode = forbidden ? 403 : (statusCode ?? 500);
   const errorMessage = getErrorMessage(error);
+  const missingPermissions = getMissingPermissions(error);
 
   logger.error(
     forbidden || securityException
-      ? `${operation}: security request failed with status ${responseStatusCode}`
+      ? `${operation}: security request failed with status ${responseStatusCode}${
+          missingPermissions ? ` (missing permissions [${missingPermissions}])` : ''
+        }`
       : `${operation}: ${errorMessage ?? 'Unknown error'}`
   );
 

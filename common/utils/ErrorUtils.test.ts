@@ -8,6 +8,7 @@ import { HttpFetchError } from '../../../../src/core/public/http/http_fetch_erro
 import {
   getErrorMessage,
   getErrorStatusCode,
+  getMissingPermissions,
   isFailedResponse,
   isForbiddenError,
   isSecurityExceptionError,
@@ -332,6 +333,51 @@ describe('ErrorUtils', () => {
 
       expect(isSecurityExceptionError(error)).toBe(true);
       expect(isForbiddenError(error)).toBe(true);
+    });
+  });
+
+  describe('getMissingPermissions', () => {
+    const userClause = 'User [name=alice, backend_roles=[analyst], requestedTenant=null]';
+
+    it.each([
+      [
+        'a legacy client error',
+        {
+          statusCode: 403,
+          message: `[security_exception] no permissions for [cluster:monitor/state] and ${userClause}`,
+        },
+        'cluster:monitor/state',
+      ],
+      [
+        'an opensearch-js response error',
+        createResponseError(
+          403,
+          createErrorBody(
+            'security_exception',
+            `no permissions for [indices:data/read/search, indices:data/read/msearch] and ${userClause}`,
+            403
+          )
+        ),
+        'indices:data/read/search, indices:data/read/msearch',
+      ],
+      [
+        'a data source error',
+        {
+          statusCode: 403,
+          message: `Data Source Error: [security_exception] no permissions for [cluster:admin/opensearch/insights/top_queries] and ${userClause}`,
+        },
+        'cluster:admin/opensearch/insights/top_queries',
+      ],
+    ])('returns the denied actions of %s', (_description, error, expectedPermissions) => {
+      expect(getMissingPermissions(error)).toBe(expectedPermissions);
+    });
+
+    it.each([
+      ['an empty action list', `[security_exception] no permissions for [] and ${userClause}`],
+      ['a message without an action list', '[security_exception] no permissions for top queries'],
+      ['an unrelated message', 'Service unavailable'],
+    ])('returns nothing for %s', (_description, message) => {
+      expect(getMissingPermissions({ statusCode: 403, message })).toBeUndefined();
     });
   });
 });

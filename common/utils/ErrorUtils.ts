@@ -89,6 +89,15 @@ export const isSecurityExceptionError = (error: unknown): boolean =>
   getSecurityExceptionType(error) === 'security_exception' ||
   getErrorMessages(error).some((message) => message.includes('[security_exception]'));
 
+// The security plugin lists the denied actions before the user, as in
+// 'no permissions for [cluster:monitor/state] and User [name=...]'. Only the actions are returned.
+export const getMissingPermissions = (error: unknown): string | undefined => {
+  for (const message of getErrorMessages(error)) {
+    const permissions = message.match(/no permissions for \[([^\]]+)\]/)?.[1];
+    if (permissions) return permissions;
+  }
+};
+
 const CLUSTER_BLOCK_EXCEPTION = 'cluster_block_exception';
 
 const getErrorTypes = (container: unknown): unknown[] => {

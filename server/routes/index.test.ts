@@ -755,6 +755,58 @@ describe('probe and helper route permission errors', () => {
   });
 });
 
+describe('permission error logging', () => {
+  const loggerError = jest.fn();
+  const logger = { error: loggerError } as unknown as Logger;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('logs the denied actions without the user', async () => {
+    const { handlers, router } = createRouter();
+    const localCall = jest
+      .fn()
+      .mockRejectedValue(
+        createLegacyError(
+          403,
+          createErrorBody(
+            'security_exception',
+            'no permissions for [cluster:admin/opensearch/insights/top_queries] and User [name=alice, backend_roles=[analyst], requestedTenant=null]',
+            403
+          )
+        )
+      );
+    const context = createContext(localCall, jest.fn());
+    const response = createResponse();
+    defineRoutes(router, false, logger);
+
+    await handlers['GET /api/top_queries'](context, { query: {} }, response);
+
+    expect(loggerError).toHaveBeenCalledWith(
+      'Unable to get top queries: security request failed with status 403 (missing permissions [cluster:admin/opensearch/insights/top_queries])'
+    );
+    expect(JSON.stringify(loggerError.mock.calls)).not.toContain('alice');
+  });
+
+  it('logs only the status when the error names no action', async () => {
+    const { handlers, router } = createRouter();
+    const localCall = jest.fn().mockRejectedValue({
+      statusCode: 403,
+      message: '[security_exception] no permissions for live queries and User [name=alice]',
+    });
+    const context = createContext(localCall, jest.fn());
+    const response = createResponse();
+    defineRoutes(router, false, logger);
+
+    await handlers['GET /api/live_queries'](context, { query: {} }, response);
+
+    expect(loggerError).toHaveBeenCalledWith(
+      'Unable to get live queries: security request failed with status 403'
+    );
+  });
+});
+
 const registerSecurityHealthRoute = (dataSourceEnabled: boolean) => {
   const { handlers, router } = createRouter();
   defineRoutes(router, dataSourceEnabled, {} as Logger);
