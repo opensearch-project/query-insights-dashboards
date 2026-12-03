@@ -11,6 +11,7 @@ import TopNQueries, { QUERY_INSIGHTS, CONFIGURATION, LIVE_QUERIES } from './TopN
 import { CoreStart, AppMountParameters } from 'opensearch-dashboards/public';
 import { QueryInsightsDashboardsPluginStartDependencies } from '../../types';
 import { getVersionOnce } from '../../utils/version-utils';
+import { sharedDataSourceState } from '../../shared-state';
 
 interface MockQueryInsightsProps {
   accessDenied?: boolean;
@@ -141,6 +142,8 @@ describe('TopNQueries Component', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     window.history.replaceState({}, '', '/');
+    // The shared state outlives each render, as it outlives app switches in the browser.
+    sharedDataSourceState.setDataSource({ id: '', label: 'Local cluster' });
     mockQueryInsightsProps = undefined;
     mockConfigurationProps = undefined;
     mockInflightQueriesProps = undefined;

@@ -54,7 +54,11 @@ import {
 import { QueryInsightsDashboardsPluginStartDependencies } from '../../types';
 import { DataSourceContext } from '../TopNQueries/TopNQueries';
 import { QueryInsightsDataSourceMenu } from '../../components/DataSourcePicker';
-import { getSecurityPluginStatus, SecurityPluginStatus } from '../../utils/datasource-utils';
+import {
+  getDataSourceFromUrl,
+  getSecurityPluginStatus,
+  SecurityPluginStatus,
+} from '../../utils/datasource-utils';
 import {
   getVersionOnce,
   isVersion33OrHigher,
@@ -958,6 +962,13 @@ export const InflightQueries = ({
       selectedDataSource={dataSource}
       onManageDataSource={() => {}}
       onSelectedDataSource={() => {
+        // The picker writes the reported data source to the URL before calling this. When it is
+        // the one this page already shows, only the URL was behind, so keep the live queries and
+        // reload only Top N, which reads the URL.
+        if ((getDataSourceFromUrl().id ?? '') === (selectedDataSourceId.current ?? '')) {
+          void onDataSourceChange?.();
+          return;
+        }
         invalidatePendingLiveQueryResponses();
         setAccessDenied(false);
         setQuery(null);

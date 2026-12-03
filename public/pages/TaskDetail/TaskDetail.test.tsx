@@ -7,11 +7,16 @@ import React from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { AppMountParameters, CoreStart } from 'opensearch-dashboards/public';
+import {
+  DataSourceManagementPluginSetup,
+  DataSourceViewConfig,
+} from 'src/plugins/data_source_management/public';
 import '@testing-library/jest-dom';
 import { retrieveLiveQueries } from '../../../common/utils/QueryUtils';
 import { LiveSearchQueryResponse } from '../../../types/types';
 import { QueryInsightsDashboardsPluginStartDependencies } from '../../types';
 import { DataSourceContext } from '../TopNQueries/TopNQueries';
+import { getDataSourceFromUrl } from '../../utils/datasource-utils';
 import TaskDetail from './TaskDetail';
 
 jest.mock('../../../common/utils/QueryUtils', () => ({
@@ -277,5 +282,76 @@ describe('TaskDetail', () => {
       await screen.findByRole('heading', { level: 2, name: 'Task Summary' })
     ).toBeInTheDocument();
     expect(retrieveLiveQueries).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the task request when the picker reports the shown data source and the URL names another', async () => {
+    // After browser Back, the URL can still name the data source that was selected before.
+    window.history.replaceState(
+      {},
+      '',
+      `/?dataSource=${encodeURIComponent(JSON.stringify({ id: 'source-x', label: 'Source X' }))}`
+    );
+    const taskRequest = createDeferred<LiveSearchQueryResponse>();
+    (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockReturnValue(
+      taskRequest.promise
+    );
+    let reportShownDataSource = () => undefined;
+    // Like DataSourceView, report the shown data source after loading it, which is after the page
+    // has requested the task.
+    const LoadingDataSourceView = ({
+      componentConfig,
+    }: {
+      componentConfig: DataSourceViewConfig;
+    }) => {
+      reportShownDataSource = () =>
+        componentConfig.onSelectedDataSources?.(componentConfig.activeOption);
+      return null;
+    };
+    const dataSourceManagement = {
+      ui: {
+        getDataSourceMenu: jest.fn().mockReturnValue(LoadingDataSourceView),
+      },
+    } as unknown as DataSourceManagementPluginSetup;
+    const core = makeCore();
+
+    render(
+      <MemoryRouter initialEntries={[`/task-detail?taskId=${encodeURIComponent(liveTask.id)}`]}>
+        <DataSourceContext.Provider
+          value={{
+            dataSource: { id: 'source-y', label: 'Source Y' },
+            setDataSource: jest.fn(),
+          }}
+        >
+          <TaskDetail
+            core={core}
+            depsStart={
+              {
+                dataSource: { dataSourceEnabled: true },
+              } as unknown as QueryInsightsDashboardsPluginStartDependencies
+            }
+            params={{ setHeaderActionMenu: jest.fn() } as unknown as AppMountParameters}
+            dataSourceManagement={dataSourceManagement}
+          />
+        </DataSourceContext.Provider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() =>
+      expect(retrieveLiveQueries).toHaveBeenCalledWith(core, 'source-y', undefined, true)
+    );
+    act(() => reportShownDataSource());
+    await act(async () => {
+      taskRequest.resolve({
+        ok: true,
+        response: { live_queries: [liveTask], finished_queries: [] },
+      });
+      await Promise.resolve();
+    });
+
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Task Summary' })
+    ).toBeInTheDocument();
+    expect(getDataSourceFromUrl().id).toBe('source-y');
+    window.history.replaceState({}, '', '/');
   });
 });

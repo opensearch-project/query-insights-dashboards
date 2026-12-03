@@ -4,7 +4,11 @@
  */
 
 import React from 'react';
-import { CoreStart } from 'opensearch-dashboards/public';
+import { AppMountParameters, CoreStart } from 'opensearch-dashboards/public';
+import {
+  DataSourceManagementPluginSetup,
+  DataSourceSelectableConfig,
+} from 'src/plugins/data_source_management/public';
 import { render, screen, waitFor, act, cleanup, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { DataSourceContext } from '../TopNQueries/TopNQueries';
@@ -18,6 +22,7 @@ import {
   isVersion38OrHigher,
 } from '../../utils/version-utils';
 import { LiveSearchQueryResponse } from '../../../types/types';
+import { QueryInsightsDashboardsPluginStartDependencies } from '../../types';
 import stubLiveQueries from '../../../cypress/fixtures/stub_live_queries.json';
 import stubLiveQueriesPpl from '../../../cypress/fixtures/stub_live_queries_ppl.json';
 import '@testing-library/jest-dom';
@@ -521,6 +526,73 @@ describe('InflightQueries', () => {
 
     expect(setDataSource).toHaveBeenCalledWith(nextDataSource);
     expect(onDataSourceChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the live queries when the picker reports the shown data source and the URL names another', async () => {
+    // After browser Back, the URL can still name the data source that was selected before.
+    window.history.replaceState(
+      {},
+      '',
+      `/?dataSource=${encodeURIComponent(JSON.stringify({ id: 'source-x', label: 'Source X' }))}`
+    );
+    const core = makeCore();
+    (core.http.get as jest.Mock).mockResolvedValue({});
+    mockLiveQueries(mockStubLiveQueries);
+    const onDataSourceChange = jest.fn();
+    let reportShownDataSource = () => undefined;
+    // Like DataSourceSelectable, report the shown data source after loading the data sources,
+    // which is after the page has loaded its live queries.
+    const LoadingDataSourceMenu = ({
+      componentConfig,
+    }: {
+      componentConfig: DataSourceSelectableConfig;
+    }) => {
+      reportShownDataSource = () =>
+        componentConfig.onSelectedDataSources(componentConfig.activeOption!);
+      return null;
+    };
+    const dataSourceManagement = {
+      ui: {
+        getDataSourceMenu: jest.fn().mockReturnValue(LoadingDataSourceMenu),
+      },
+    } as unknown as DataSourceManagementPluginSetup;
+
+    render(
+      <MemoryRouter>
+        <DataSourceContext.Provider
+          value={{
+            dataSource: { id: 'source-y', label: 'Source Y' },
+            setDataSource: jest.fn(),
+          }}
+        >
+          <InflightQueries
+            core={core}
+            depsStart={
+              {
+                dataSource: { dataSourceEnabled: true },
+              } as unknown as QueryInsightsDashboardsPluginStartDependencies
+            }
+            params={{ setHeaderActionMenu: jest.fn() } as unknown as AppMountParameters}
+            dataSourceManagement={dataSourceManagement}
+            onDataSourceChange={onDataSourceChange}
+          />
+        </DataSourceContext.Provider>
+      </MemoryRouter>
+    );
+    await waitFor(
+      () => expect(screen.getAllByText('node-A1B2C4E5:3614').length).toBeGreaterThan(0),
+      { timeout: 5000 }
+    );
+
+    act(() => reportShownDataSource());
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+
+    expect(screen.getAllByText('node-A1B2C4E5:3614').length).toBeGreaterThan(0);
+    // Top N still reloads, because it reads the data source from the URL.
+    expect(onDataSourceChange).toHaveBeenCalledTimes(1);
+    window.history.replaceState({}, '', '/');
   });
 
   it('updates data periodically', async () => {

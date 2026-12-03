@@ -11,7 +11,11 @@ import {
 } from 'src/plugins/data_source_management/public';
 import { AppMountParameters, CoreStart } from '../../../../src/core/public';
 import { QueryInsightsDashboardsPluginStartDependencies } from '../types';
-import { getDataSourceEnabledUrl, isDataSourceCompatible } from '../utils/datasource-utils';
+import {
+  getDataSourceEnabledUrl,
+  getDataSourceFromUrl,
+  isDataSourceCompatible,
+} from '../utils/datasource-utils';
 
 export interface DataSourceMenuProps {
   dataSourceManagement?: DataSourceManagementPluginSetup;
@@ -52,7 +56,9 @@ export const DataSourceMenu = React.memo(
       const nextDataSource = dataSources[0];
       if (!nextDataSource) return;
 
-      const dataSourceChanged = (nextDataSource.id ?? '') !== (selectedDataSource?.id ?? '');
+      // Compare with the URL because Query Insights reads and saves use the URL's data source.
+      // The context can already name the reported data source while the URL still names another.
+      const dataSourceChanged = (nextDataSource.id ?? '') !== (getDataSourceFromUrl().id ?? '');
       window.history.replaceState({}, '', getDataSourceEnabledUrl(nextDataSource).toString());
       setDataSource(nextDataSource);
       if (dataSourceChanged) {

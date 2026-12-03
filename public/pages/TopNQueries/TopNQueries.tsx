@@ -57,7 +57,7 @@ import {
   getMergedStringSettings,
   getTimeAndUnitFromString,
 } from '../../../common/utils/MetricUtils';
-import { getDataSourceFromUrl } from '../../utils/datasource-utils';
+import { getDataSourceEnabledUrl, getDataSourceFromUrl } from '../../utils/datasource-utils';
 import { sharedDataSourceState } from '../../shared-state';
 
 export const QUERY_INSIGHTS = '/queryInsights';
@@ -103,6 +103,26 @@ export interface DataSourceContextType {
 
 export const DataSourceContext = createContext<DataSourceContextType | null>(null);
 
+// Settings, top queries and saves read the data source from the URL, so a data source adopted
+// from the shared state is written to the URL before anything reads it.
+const writeDataSourceToUrl = (dataSource: DataSourceOption) => {
+  if ((dataSource.id ?? '') !== (getDataSourceFromUrl().id ?? '')) {
+    window.history.replaceState({}, '', getDataSourceEnabledUrl(dataSource).toString());
+  }
+};
+
+// The shared state keeps the data source picked before leaving Query Insights. It wins over the
+// URL, which has no data source after returning through the navigation or browser Back. Adopt it
+// before the first render, because child pages read the URL in effects that run before ours.
+const getInitialDataSource = (): DataSourceOption => {
+  const sharedDataSource = sharedDataSourceState.getDataSource();
+  if (sharedDataSource.id || sharedDataSource.label !== 'Local cluster') {
+    writeDataSourceToUrl(sharedDataSource);
+    return sharedDataSource;
+  }
+  return getDataSourceFromUrl();
+};
+
 const TopNQueries = ({
   core,
   depsStart,
@@ -124,15 +144,14 @@ const TopNQueries = ({
   const [currStart, setStart] = useState(initialStart);
   const [currEnd, setEnd] = useState(initialEnd);
   const [showLiveQueries, setShowLiveQueries] = useState<boolean>(true);
-  const dataSourceFromUrl = getDataSourceFromUrl();
-  const dataSourceId = dataSourceFromUrl.id;
-
-  const [dataSource, setDataSource] = useState<DataSourceOption>(dataSourceFromUrl);
+  const [dataSource, setDataSource] = useState<DataSourceOption>(getInitialDataSource);
+  const dataSourceId = getDataSourceFromUrl().id;
 
   // Sync with shared state
   useEffect(() => {
     const currentSharedState = sharedDataSourceState.getDataSource();
     if (currentSharedState.id || currentSharedState.label !== 'Local cluster') {
+      writeDataSourceToUrl(currentSharedState);
       setDataSource(currentSharedState);
     } else if (dataSource?.id || dataSource?.label !== 'Local cluster') {
       sharedDataSourceState.setDataSource(dataSource);

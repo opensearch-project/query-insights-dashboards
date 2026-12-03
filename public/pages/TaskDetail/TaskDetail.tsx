@@ -33,6 +33,7 @@ import { QueryInsightsDataSourceMenu } from '../../components/DataSourcePicker';
 import { PageHeader } from '../../components/PageHeader';
 import { QueryInsightsAccessDenied } from '../../components/QueryInsightsAccessDenied';
 import { isForbiddenError } from '../../../common/utils/ErrorUtils';
+import { getDataSourceFromUrl } from '../../utils/datasource-utils';
 
 const PanelItem = ({ label, value }: { label: string; value: string | number }) => (
   <EuiFlexItem>
@@ -149,6 +150,11 @@ const TaskDetail = ({
   );
 
   const handleDataSourceChange = useCallback(() => {
+    // The picker writes the reported data source to the URL before calling this. When it is the
+    // one this page already shows, only the URL was behind, so keep the task request.
+    if ((getDataSourceFromUrl().id ?? '') === (selectedDataSourceId.current ?? '')) {
+      return;
+    }
     latestTaskRequestId.current += 1;
     setLiveTask(null);
     setFinishedTask(null);
