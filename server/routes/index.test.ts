@@ -3,7 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ApiResponse, errors } from '@opensearch-project/opensearch';
+import { errors as LegacyErrors } from 'elasticsearch';
 import { IRouter, Logger } from '../../../../src/core/server';
+import { createDataSourceError } from '../../../../src/plugins/data_source/server/lib/error';
 import {
   QUERY_INSIGHTS_ACCESS_DENIED_TITLE,
   QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE,
@@ -11,6 +14,12 @@ import {
   QUERY_INSIGHTS_SETTINGS_UPDATE_DENIED_TITLE,
 } from '../../common/constants';
 import { defineRoutes } from './index';
+
+// createDataSourceError needs only the saved object error helpers from OSD core. Loading all of
+// core is slow and needs TextEncoder, which jsdom does not provide.
+jest.mock('../../../../src/core/server', () =>
+  jest.requireActual('../../../../src/core/server/saved_objects/service/lib/errors')
+);
 
 type Handler = (...args: unknown[]) => Promise<unknown>;
 
@@ -59,6 +68,48 @@ const createContext = (localCall: jest.Mock, dataSourceCall: jest.Mock) => ({
     },
   },
 });
+
+const createErrorBody = (type: string, reason: string, status: number) => ({
+  error: {
+    root_cause: [{ type, reason }],
+    type,
+    reason,
+  },
+  status,
+});
+
+// What the opensearch-js client rejects with for an error response.
+const createResponseError = (statusCode: number, body: unknown, headers = {}) =>
+  new errors.ResponseError({
+    body: body as ApiResponse['body'],
+    statusCode,
+    headers,
+    warnings: null,
+    meta: {} as ApiResponse['meta'],
+  });
+
+const LegacyStatusErrors = LegacyErrors as unknown as Record<
+  number,
+  new (error: unknown, metadata: { statusCode: number; response?: string }) => Error
+>;
+
+// What the legacy client rejects with for an error response. Its message is built from the
+// error object in the response body, as in '[type] reason'. The client also keeps the raw
+// response text in `response` and the parsed response in `body`.
+const createLegacyError = (statusCode: number, body: unknown) =>
+  Object.assign(
+    new LegacyStatusErrors[statusCode]((body as { error?: unknown } | undefined)?.error, {
+      statusCode,
+      response: typeof body === 'string' ? body : JSON.stringify(body),
+    }),
+    { body, status: statusCode }
+  );
+
+// The data source plugin passes legacy client errors through createDataSourceError, which
+// turns a 401 into a 400 because the security plugin logs the user out on any 401
+// (OpenSearch-Dashboards#2591).
+const createLegacyDataSourceError = (statusCode: number, body: unknown) =>
+  createDataSourceError(createLegacyError(statusCode, body));
 
 describe('top queries route errors', () => {
   const loggerError = jest.fn();
@@ -132,16 +183,12 @@ describe('top queries route errors', () => {
     });
     expect(JSON.stringify(response.customError.mock.calls[0][0])).not.toContain('arn:aws:iam');
     expect(JSON.stringify(loggerError.mock.calls)).not.toContain('arn:aws:iam');
-    expect(context.dataSource.opensearch.getClient).toHaveBeenCalledWith('data-source-id');
-    expect(dataSourceCall).toHaveBeenCalledWith({
-      method: 'GET',
-      path: '/_insights/top_queries',
-      querystring: {
-        type: 'latency',
-        from: '',
-        to: '',
-        verbose: false,
-      },
+    expect(context.dataSource.opensearch.legacy.getClient).toHaveBeenCalledWith('data-source-id');
+    expect(dataSourceCall).toHaveBeenCalledWith('queryInsights.getTopNQueriesLatencyForId', {
+      from: '',
+      to: '',
+      id: '',
+      verbose: false,
     });
   });
 
@@ -149,11 +196,9 @@ describe('top queries route errors', () => {
     const { handlers, router } = createRouter();
     const localCall = jest.fn();
     const dataSourceCall = jest.fn().mockResolvedValue({
-      body: {
-        ok: false,
-        response:
-          'Data Source Error: [security_exception] no permissions for top queries and User [name=arn:aws:iam::123456789012:role/example]',
-      },
+      ok: false,
+      response:
+        'Data Source Error: [security_exception] no permissions for top queries and User [name=arn:aws:iam::123456789012:role/example]',
     });
     const context = createContext(localCall, dataSourceCall);
     const response = createResponse();
@@ -336,6 +381,176 @@ describe('top queries route errors', () => {
     });
     expect(JSON.stringify(response.customError.mock.calls)).not.toContain('arn:aws:iam');
     expect(JSON.stringify(loggerError.mock.calls)).not.toContain('arn:aws:iam');
+  });
+});
+
+describe('data source top queries authentication errors', () => {
+  const loggerError = jest.fn();
+  const logger = { error: loggerError } as unknown as Logger;
+  const metricQuery = {
+    from: '2026-01-01T00:00:00.000Z',
+    to: '2026-01-02T00:00:00.000Z',
+    verbose: false,
+  };
+  const topQueriesRoutes: Array<[string, Record<string, unknown>]> = [
+    ['GET /api/top_queries', {}],
+    ['GET /api/top_queries/latency', metricQuery],
+    ['GET /api/top_queries/cpu', metricQuery],
+    ['GET /api/top_queries/memory', { ...metricQuery, id: 'query-id', verbose: true }],
+  ];
+  // Model both data source clients so a route that calls either one sees what the real client
+  // would reject with for the same remote response.
+  const createRemoteErrorContext = (statusCode: number, body: unknown, headers = {}) => {
+    const context = createContext(
+      jest.fn(),
+      jest.fn().mockRejectedValue(createLegacyDataSourceError(statusCode, body))
+    );
+    context.dataSource.opensearch.getClient.mockResolvedValue({
+      transport: {
+        request: jest.fn().mockRejectedValue(createResponseError(statusCode, body, headers)),
+      },
+    });
+    return context;
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it.each([
+    ['GET /api/top_queries', {}, 'queryInsights.getTopNQueries', {}],
+    [
+      'GET /api/top_queries/latency',
+      metricQuery,
+      'queryInsights.getTopNQueriesLatency',
+      metricQuery,
+    ],
+    ['GET /api/top_queries/cpu', metricQuery, 'queryInsights.getTopNQueriesCpu', metricQuery],
+    [
+      'GET /api/top_queries/memory',
+      { ...metricQuery, id: 'query-id', verbose: true },
+      'queryInsights.getTopNQueriesMemoryForId',
+      { ...metricQuery, id: 'query-id', verbose: true },
+    ],
+  ])('calls the data source legacy client for %s', async (route, query, endpoint, params) => {
+    const { handlers, router } = createRouter();
+    const dataSourceCall = jest.fn().mockResolvedValue({ top_queries: [] });
+    const context = createContext(jest.fn(), dataSourceCall);
+    const response = createResponse();
+    defineRoutes(router, true, logger);
+
+    await handlers[route](
+      context,
+      { query: { ...query, dataSourceId: 'data-source-id' } },
+      response
+    );
+
+    expect(context.dataSource.opensearch.legacy.getClient).toHaveBeenCalledWith('data-source-id');
+    expect(dataSourceCall).toHaveBeenCalledWith(endpoint, params);
+    expect(response.ok).toHaveBeenCalledWith({
+      body: { ok: true, response: { top_queries: [] } },
+    });
+  });
+
+  it.each(topQueriesRoutes)('maps a remote 401 from %s to a 400', async (route, query) => {
+    const { handlers, router } = createRouter();
+    const context = createRemoteErrorContext(401, 'Unauthorized', {
+      'www-authenticate': 'Basic realm="OpenSearch Security"',
+    });
+    const response = createResponse();
+    defineRoutes(router, true, logger);
+
+    await handlers[route](
+      context,
+      { query: { ...query, dataSourceId: 'data-source-id' } },
+      response
+    );
+
+    expect(response.ok).not.toHaveBeenCalled();
+    expect(response.customError).toHaveBeenCalledTimes(1);
+    expect(response.customError).toHaveBeenCalledWith({
+      statusCode: 400,
+      body: {
+        message: 'Data Source Error: Authentication Exception',
+      },
+    });
+    expect(response.customError).not.toHaveBeenCalledWith(
+      expect.objectContaining({ statusCode: 401 })
+    );
+  });
+
+  it('maps a remote 401 security exception to a sanitized 400', async () => {
+    const { handlers, router } = createRouter();
+    const context = createRemoteErrorContext(
+      401,
+      createErrorBody('security_exception', 'Authentication finally failed', 401)
+    );
+    const response = createResponse();
+    defineRoutes(router, true, logger);
+
+    await handlers['GET /api/top_queries/latency'](
+      context,
+      { query: { ...metricQuery, dataSourceId: 'data-source-id' } },
+      response
+    );
+
+    expect(response.customError).toHaveBeenCalledWith({
+      statusCode: 400,
+      body: {
+        message: QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE,
+      },
+    });
+  });
+
+  it.each(topQueriesRoutes)(
+    'keeps a remote 403 security exception from %s as a sanitized 403',
+    async (route, query) => {
+      const { handlers, router } = createRouter();
+      const context = createRemoteErrorContext(
+        403,
+        createErrorBody(
+          'security_exception',
+          'no permissions for [cluster:admin/opensearch/insights/top_queries] and User [name=alice, backend_roles=[analyst], requestedTenant=null]',
+          403
+        )
+      );
+      const response = createResponse();
+      defineRoutes(router, true, logger);
+
+      await handlers[route](
+        context,
+        { query: { ...query, dataSourceId: 'data-source-id' } },
+        response
+      );
+
+      expect(response.customError).toHaveBeenCalledWith({
+        statusCode: 403,
+        body: {
+          message: QUERY_INSIGHTS_ACCESS_DENIED_TITLE,
+        },
+      });
+      expect(JSON.stringify(response.customError.mock.calls)).not.toContain('alice');
+      expect(JSON.stringify(loggerError.mock.calls)).not.toContain('alice');
+    }
+  );
+
+  it.each(topQueriesRoutes)('keeps a local-cluster 401 from %s as a 401', async (route, query) => {
+    const { handlers, router } = createRouter();
+    const localCall = jest.fn().mockRejectedValue(createLegacyError(401, 'Unauthorized'));
+    const context = createContext(localCall, jest.fn());
+    const response = createResponse();
+    defineRoutes(router, true, logger);
+
+    await handlers[route](context, { query }, response);
+
+    expect(context.dataSource.opensearch.getClient).not.toHaveBeenCalled();
+    expect(context.dataSource.opensearch.legacy.getClient).not.toHaveBeenCalled();
+    expect(response.customError).toHaveBeenCalledWith({
+      statusCode: 401,
+      body: {
+        message: 'Authentication Exception',
+      },
+    });
   });
 });
 

@@ -4,12 +4,7 @@
  */
 
 import { schema } from '@osd/config-schema';
-import {
-  IRouter,
-  Logger,
-  OpenSearchDashboardsResponseFactory,
-  RequestHandlerContext,
-} from '../../../../src/core/server';
+import { IRouter, Logger, OpenSearchDashboardsResponseFactory } from '../../../../src/core/server';
 import {
   EXPORTER_TYPE,
   QUERY_INSIGHTS_ACCESS_DENIED_TITLE,
@@ -83,20 +78,6 @@ const queryInsightsResponse = (
         },
       });
 
-const getDataSourceTopQueries = async (
-  context: RequestHandlerContext,
-  dataSourceId: string,
-  querystring: Record<string, string | boolean> = {}
-) => {
-  const client = await context.dataSource.opensearch.getClient(dataSourceId);
-  const result = await client.transport.request({
-    method: 'GET',
-    path: '/_insights/top_queries',
-    querystring,
-  });
-  return result.body;
-};
-
 export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger: Logger) {
   router.get(
     {
@@ -115,7 +96,10 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           const res = await client('queryInsights.getTopNQueries');
           return queryInsightsResponse(response, logger, 'Unable to get top queries', res);
         } else {
-          const res = await getDataSourceTopQueries(context, request.query.dataSourceId);
+          const client = context.dataSource.opensearch.legacy.getClient(
+            request.query?.dataSourceId
+          );
+          const res = await client.callAPI('queryInsights.getTopNQueries', {});
           return queryInsightsResponse(response, logger, 'Unable to get top queries', res);
         }
       } catch (error) {
@@ -155,13 +139,13 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
             res
           );
         } else {
-          const res = await getDataSourceTopQueries(context, request.query.dataSourceId, {
-            type: 'latency',
-            from: from ?? '',
-            to: to ?? '',
-            ...(id ? { id } : {}),
-            verbose: verbose ?? false,
-          });
+          const client = context.dataSource.opensearch.legacy.getClient(
+            request.query?.dataSourceId
+          );
+          const res =
+            id != null
+              ? await client.callAPI('queryInsights.getTopNQueriesLatencyForId', params)
+              : await client.callAPI('queryInsights.getTopNQueriesLatency', params);
           return queryInsightsResponse(
             response,
             logger,
@@ -207,13 +191,13 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
               : await client('queryInsights.getTopNQueriesCpu', params);
           return queryInsightsResponse(response, logger, 'Unable to get top queries (cpu)', res);
         } else {
-          const res = await getDataSourceTopQueries(context, request.query.dataSourceId, {
-            type: 'cpu',
-            from: from ?? '',
-            to: to ?? '',
-            ...(id ? { id } : {}),
-            verbose: verbose ?? false,
-          });
+          const client = context.dataSource.opensearch.legacy.getClient(
+            request.query?.dataSourceId
+          );
+          const res =
+            id != null
+              ? await client.callAPI('queryInsights.getTopNQueriesCpuForId', params)
+              : await client.callAPI('queryInsights.getTopNQueriesCpu', params);
           return queryInsightsResponse(response, logger, 'Unable to get top queries (cpu)', res);
         }
       } catch (error) {
@@ -253,13 +237,13 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
               : await client('queryInsights.getTopNQueriesMemory', params);
           return queryInsightsResponse(response, logger, 'Unable to get top queries (memory)', res);
         } else {
-          const res = await getDataSourceTopQueries(context, request.query.dataSourceId, {
-            type: 'memory',
-            from: from ?? '',
-            to: to ?? '',
-            ...(id ? { id } : {}),
-            verbose: verbose ?? false,
-          });
+          const client = context.dataSource.opensearch.legacy.getClient(
+            request.query?.dataSourceId
+          );
+          const res =
+            id != null
+              ? await client.callAPI('queryInsights.getTopNQueriesMemoryForId', params)
+              : await client.callAPI('queryInsights.getTopNQueriesMemory', params);
           return queryInsightsResponse(response, logger, 'Unable to get top queries (memory)', res);
         }
       } catch (error) {
