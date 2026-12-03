@@ -86,6 +86,10 @@ export const QUERY_INSIGHTS_ACCESS_DENIED_TITLE =
 export const QUERY_INSIGHTS_ACCESS_DENIED_DESCRIPTION =
   'Ask your administrator to grant the required Query Insights read permission.';
 export const QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE = 'Unable to retrieve Query Insights data.';
+export const QUERY_INSIGHTS_FINISHED_QUERIES_ACCESS_DENIED_TITLE =
+  "You don't have permission to view finished queries.";
+export const QUERY_INSIGHTS_FINISHED_QUERIES_ACCESS_DENIED_DESCRIPTION =
+  'Showing live queries only. Ask your administrator to grant the finished queries permission.';
 export const QUERY_INSIGHTS_SETTINGS_ACCESS_DENIED_TITLE =
   "You don't have permission to view Query Insights settings.";
 export const QUERY_INSIGHTS_SETTINGS_ACCESS_DENIED_DESCRIPTION =

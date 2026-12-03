@@ -1516,6 +1516,161 @@ describe('InflightQueries', () => {
   });
 });
 
+describe('InflightQueries - finished queries permission', () => {
+  const FINISHED_QUERIES_DENIED = "You don't have permission to view finished queries.";
+  const QUERY_INSIGHTS_DENIED = "You don't have permission to view Query Insights data.";
+  const forbidden = {
+    statusCode: 403,
+    body: { message: 'no permissions for [cluster:admin/opensearch/insights/finished_queries]' },
+  };
+  const livePayload: LiveSearchQueryResponse = {
+    ok: true,
+    response: {
+      live_queries: [
+        {
+          id: 'live-task:1',
+          status: 'running',
+          start_time: 1640995200000,
+          total_latency_millis: 1000,
+          total_cpu_nanos: 1e6,
+          total_memory_bytes: 1024,
+          shard_tasks: [],
+        },
+      ],
+    },
+  };
+
+  // The backend reads finished queries as the caller, so a caller without that permission gets a
+  // 403 for the whole request.
+  const forbidFinishedQueries = (forbiddenSourceIds = ['default']) =>
+    (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockImplementation(
+      async (_core, dataSourceId, _wlmGroupId, useFinishedCache) => {
+        if (useFinishedCache && forbiddenSourceIds.includes(dataSourceId ?? '')) {
+          throw forbidden;
+        }
+        return livePayload;
+      }
+    );
+
+  const finishedQueryRequests = (dataSourceId = 'default') =>
+    (retrieveLiveQueries as jest.Mock).mock.calls.filter(
+      ([, requestDataSourceId, , useFinishedCache]) =>
+        requestDataSourceId === dataSourceId && useFinishedCache
+    ).length;
+
+  const showFinishedQueriesSwitch = () =>
+    document.querySelector('[data-test-subj="live-queries-show-finished-toggle"]') as HTMLElement;
+
+  const renderPage = (core: CoreStart) =>
+    render(
+      withDataSource(
+        <InflightQueries
+          core={core}
+          depsStart={
+            { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
+          }
+          params={{} as any}
+          dataSourceManagement={undefined}
+        />
+      )
+    );
+
+  afterEach(() => {
+    // The MDS picker writes the selected source to the URL.
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('retries without finished queries and keeps showing live queries', async () => {
+    const core = makeCore();
+    forbidFinishedQueries();
+    renderPage(core);
+
+    await waitFor(() => expect(screen.getByText(FINISHED_QUERIES_DENIED)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getAllByText('live-task:1').length).toBeGreaterThan(0));
+    expect(screen.queryByText(QUERY_INSIGHTS_DENIED)).not.toBeInTheDocument();
+    expect(finishedQueryRequests()).toBe(1);
+    expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
+      expect.any(Object),
+      'default',
+      undefined,
+      false
+    );
+    // The switch stays available, and the finished-query totals are hidden rather than shown as 0.
+    expect(showFinishedQueriesSwitch()).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByText('Total completions')).not.toBeInTheDocument();
+    expect(screen.queryByText('Total cancellations')).not.toBeInTheDocument();
+    expect(screen.queryByText('Total failures')).not.toBeInTheDocument();
+
+    // Later polls leave finished queries out.
+    const requests = (retrieveLiveQueries as jest.Mock).mock.calls.length;
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(30_000);
+    });
+    await waitFor(() =>
+      expect((retrieveLiveQueries as jest.Mock).mock.calls.length).toBeGreaterThan(requests)
+    );
+    expect(finishedQueryRequests()).toBe(1);
+    expect(screen.getByText(FINISHED_QUERIES_DENIED)).toBeInTheDocument();
+  });
+
+  it('shows the access-denied view when the retry is forbidden too', async () => {
+    const core = makeCore();
+    (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>)
+      .mockResolvedValueOnce(livePayload)
+      .mockRejectedValue(forbidden);
+    renderPage(core);
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole('heading', { level: 2, name: QUERY_INSIGHTS_DENIED })
+      ).toBeInTheDocument()
+    );
+    // The first fetch runs before the version check. Then come the finished-queries fetch and
+    // its retry.
+    expect(
+      (retrieveLiveQueries as jest.Mock).mock.calls.map(
+        ([, , , useFinishedCache]) => useFinishedCache
+      )
+    ).toEqual([false, true, false]);
+    expect(screen.queryByText(FINISHED_QUERIES_DENIED)).not.toBeInTheDocument();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(60_000);
+    });
+    expect(retrieveLiveQueries).toHaveBeenCalledTimes(3);
+  });
+
+  it('asks for finished queries again after the switch is toggled', async () => {
+    const core = makeCore();
+    forbidFinishedQueries();
+    renderPage(core);
+    await waitFor(() => expect(screen.getByText(FINISHED_QUERIES_DENIED)).toBeInTheDocument());
+
+    fireEvent.click(showFinishedQueriesSwitch());
+    expect(screen.queryByText(FINISHED_QUERIES_DENIED)).not.toBeInTheDocument();
+
+    fireEvent.click(showFinishedQueriesSwitch());
+    await waitFor(() => expect(finishedQueryRequests()).toBe(2));
+    await waitFor(() => expect(screen.getByText(FINISHED_QUERIES_DENIED)).toBeInTheDocument());
+  });
+
+  it('asks for finished queries again after the data source changes', async () => {
+    const core = makeCore();
+    forbidFinishedQueries(['source-a']);
+    renderWithDataSourcePicker(core, ['source-a', 'source-b']);
+    await waitFor(() => expect(screen.getByText(FINISHED_QUERIES_DENIED)).toBeInTheDocument());
+    expect(finishedQueryRequests('source-a')).toBe(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select source-b' }));
+    await waitFor(() => expect(finishedQueryRequests('source-b')).toBe(1));
+    expect(screen.queryByText(FINISHED_QUERIES_DENIED)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select source-a' }));
+    await waitFor(() => expect(finishedQueryRequests('source-a')).toBe(2));
+    await waitFor(() => expect(screen.getByText(FINISHED_QUERIES_DENIED)).toBeInTheDocument());
+  });
+});
+
 describe('InflightQueries - additional coverage', () => {
   it('shows bar chart when bar option is selected', async () => {
     const core = makeCore();

@@ -22,6 +22,7 @@ import {
   EuiBadge,
   EuiAccordion,
   EuiToolTip,
+  EuiCallOut,
 } from '@elastic/eui';
 import {
   RadialChart,
@@ -50,6 +51,8 @@ import {
   USERNAME,
   USER_ROLES,
   BACKEND_ROLES,
+  QUERY_INSIGHTS_FINISHED_QUERIES_ACCESS_DENIED_TITLE,
+  QUERY_INSIGHTS_FINISHED_QUERIES_ACCESS_DENIED_DESCRIPTION,
 } from '../../../common/constants';
 import { QueryInsightsDashboardsPluginStartDependencies } from '../../types';
 import { DataSourceContext } from '../TopNQueries/TopNQueries';
@@ -164,6 +167,11 @@ export const InflightQueries = ({
 
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
   const [showFinishedQueries, setShowFinishedQueries] = useState(true);
+  // The source that denied its finished queries. Requests to it leave them out until the source
+  // changes or the switch is toggled.
+  const [finishedQueriesDeniedDataSourceId, setFinishedQueriesDeniedDataSourceId] =
+    useState<string>();
+  const finishedQueriesDenied = finishedQueriesDeniedDataSourceId === dataSourceId;
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [refreshInterval, setRefreshInterval] = useState(DEFAULT_REFRESH_INTERVAL);
 
@@ -430,7 +438,8 @@ export const InflightQueries = ({
   };
 
   // Finished queries come from the backend's finished-queries cache, which 3.7+ clusters have.
-  const requestFinishedQueries = taskDetailSupported && showFinishedQueries;
+  const requestFinishedQueries =
+    taskDetailSupported && showFinishedQueries && !finishedQueriesDenied;
 
   const fetchLiveQueries = useCallback(
     async (idToNameMapParam?: Record<string, string>) => {
@@ -455,6 +464,13 @@ export const InflightQueries = ({
           return;
         }
         if (isForbiddenError(error)) {
+          if (requestFinishedQueries) {
+            // The backend reads finished queries as the caller and fails the whole request when
+            // that permission is missing. Leave them out for this source. That changes the
+            // request, so the fetch effect retries once for the live queries alone.
+            setFinishedQueriesDeniedDataSourceId(requestDataSourceId);
+            return;
+          }
           latestAppliedLiveQueryRequestId.current = requestId;
           setAccessDenied(true);
           setQuery(null);
@@ -1015,6 +1031,7 @@ export const InflightQueries = ({
         // Workload group ids belong to one cluster, so another source is not filtered by them.
         landingWlmGroupId.current = undefined;
         setAccessDenied(false);
+        setFinishedQueriesDeniedDataSourceId(undefined);
         setQuery(null);
         setNodeCounts({});
         setIndexCounts({});
@@ -1075,6 +1092,8 @@ export const InflightQueries = ({
                   label={<span style={{ fontSize: '16px' }}>Show finished queries</span>}
                   checked={showFinishedQueries}
                   onChange={(e) => {
+                    // Toggling asks for finished queries again, in case access was granted.
+                    setFinishedQueriesDeniedDataSourceId(undefined);
                     landingWlmGroupId.current = undefined;
                     setShowFinishedQueries(e.target.checked);
                   }}
@@ -1122,6 +1141,21 @@ export const InflightQueries = ({
         </EuiFlexItem>
       </EuiFlexGroup>
       <EuiSpacer size="m" />
+      {taskDetailSupported && showFinishedQueries && finishedQueriesDenied && (
+        <>
+          {/* eslint-disable-next-line @elastic/eui/callout-announce-on-mount -- not an OUI prop */}
+          <EuiCallOut
+            title={QUERY_INSIGHTS_FINISHED_QUERIES_ACCESS_DENIED_TITLE}
+            color="warning"
+            iconType="alert"
+            size="s"
+            data-test-subj="liveQueriesFinishedQueriesAccessDenied"
+          >
+            <p>{QUERY_INSIGHTS_FINISHED_QUERIES_ACCESS_DENIED_DESCRIPTION}</p>
+          </EuiCallOut>
+          <EuiSpacer size="m" />
+        </>
+      )}
 
       <EuiPanel>
         <EuiAccordion
@@ -1382,7 +1416,8 @@ export const InflightQueries = ({
               </EuiPanel>
             </EuiFlexItem>
           </EuiFlexGroup>
-          {taskDetailSupported && showFinishedQueries && (
+          {/* Without finished queries these totals would read 0, so hide them. */}
+          {taskDetailSupported && showFinishedQueries && !finishedQueriesDenied && (
             <EuiFlexGroup>
               {/* Finished Query Stats Panels */}
               <EuiFlexItem>

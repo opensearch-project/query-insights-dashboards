@@ -185,6 +185,48 @@ describe('TaskDetail', () => {
       container.querySelector('[data-test-subj="taskDetailsAccessDenied"]')
     ).toBeInTheDocument();
     expect(screen.queryByText('Task not found')).not.toBeInTheDocument();
+    // The request without finished queries was forbidden too.
+    expect(
+      (retrieveLiveQueries as jest.Mock).mock.calls.map(
+        ([, , , useFinishedCache]) => useFinishedCache
+      )
+    ).toEqual([true, false]);
+    expect(
+      screen.queryByText("You don't have permission to view finished queries.")
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows a live task when only finished queries are forbidden', async () => {
+    // The backend reads finished queries as the caller and fails the whole request when that
+    // permission is missing.
+    const forbidden = {
+      statusCode: 403,
+      body: { message: 'no permissions for [cluster:admin/opensearch/insights/finished_queries]' },
+    };
+    (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockImplementation(
+      (_core, _dataSourceId, _wlmGroupId, useFinishedCache) =>
+        useFinishedCache
+          ? Promise.reject(forbidden)
+          : Promise.resolve({ ok: true, response: { live_queries: [liveTask] } })
+    );
+
+    const { container } = render(taskDetailWithDataSource(makeCore(), 'source-a', liveTask.id));
+
+    expect(
+      await screen.findByRole('heading', { level: 2, name: 'Task Summary' })
+    ).toBeInTheDocument();
+    expect(screen.getByText('Kill Query')).toBeInTheDocument();
+    expect(
+      container.querySelector('[data-test-subj="taskDetailsFinishedQueriesAccessDenied"]')
+    ).toHaveTextContent("You don't have permission to view finished queries.");
+    expect(
+      screen.queryByText("You don't have permission to view Query Insights data.")
+    ).not.toBeInTheDocument();
+    expect(
+      (retrieveLiveQueries as jest.Mock).mock.calls.map(
+        ([, , , useFinishedCache]) => useFinishedCache
+      )
+    ).toEqual([true, false]);
   });
 
   it('ignores a forbidden response from a previously selected data source', async () => {
@@ -213,6 +255,7 @@ describe('TaskDetail', () => {
     expect(
       screen.queryByText("You don't have permission to view Query Insights data.")
     ).not.toBeInTheDocument();
+    expect(retrieveLiveQueries).not.toHaveBeenCalledWith(core, 'source-a', undefined, false);
 
     await act(async () => {
       sourceBRequest.resolve({
