@@ -439,6 +439,60 @@ describe('InflightQueries', () => {
     await waitFor(() => expect(screen.getByText('Active queries')).toBeInTheDocument());
   });
 
+  it('keeps the first response when the MDS picker reports the local cluster as an empty id', async () => {
+    const core = makeCore();
+    const firstRequest = createDeferred<LiveSearchQueryResponse>();
+    (getVersionOnce as jest.MockedFunction<typeof getVersionOnce>).mockResolvedValue('3.0.0');
+    (isVersion33OrHigher as jest.MockedFunction<typeof isVersion33OrHigher>).mockReturnValue(false);
+    (isVersion37OrHigher as jest.MockedFunction<typeof isVersion37OrHigher>).mockReturnValue(false);
+    (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>)
+      .mockReturnValueOnce(firstRequest.promise)
+      .mockResolvedValue({ ok: true, response: { live_queries: [] } });
+    const page = (dataSource: { id: string; label?: string }) => (
+      <MemoryRouter>
+        <DataSourceContext.Provider value={{ dataSource, setDataSource: jest.fn() }}>
+          <InflightQueries
+            core={core}
+            depsStart={
+              { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
+            }
+            params={{} as any}
+            dataSourceManagement={undefined}
+          />
+        </DataSourceContext.Provider>
+      </MemoryRouter>
+    );
+
+    // A page opened without a dataSource URL param has no id until the picker mounts and
+    // selects the local cluster, which it reports as ''. The URL parser returns {} as the option.
+    const { rerender } = render(page({} as { id: string }));
+    await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(1));
+    rerender(page({ id: '', label: 'Local cluster' }));
+
+    await act(async () => {
+      firstRequest.resolve({
+        ok: true,
+        response: {
+          live_queries: [
+            {
+              id: 'local-task:1',
+              status: 'running',
+              start_time: 1640995200000,
+              total_latency_millis: 1000,
+              total_cpu_nanos: 1e6,
+              total_memory_bytes: 1024,
+              shard_tasks: [],
+            },
+          ],
+        },
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(screen.getByText('local-task:1')).toBeInTheDocument());
+    expect(retrieveLiveQueries).toHaveBeenCalledTimes(1);
+  });
+
   it('does not reuse capabilities from a previously selected data source', async () => {
     const core = makeCore();
     const sourceBVersion = createDeferred<string>();

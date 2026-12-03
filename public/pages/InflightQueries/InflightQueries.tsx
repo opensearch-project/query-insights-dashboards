@@ -150,8 +150,11 @@ export const InflightQueries = ({
   const [query, setQuery] = useState<LiveSearchQueryResponse | null>(null);
   const [accessDenied, setAccessDenied] = useState(false);
   const { dataSource, setDataSource } = useContext(DataSourceContext)!;
-  const selectedDataSourceId = useRef(dataSource?.id);
-  selectedDataSourceId.current = dataSource?.id;
+  // A page opened without a dataSource URL param has no id until the MDS picker mounts and
+  // reports the local cluster as ''. Both mean the local cluster, so compare one normalized id.
+  const dataSourceId = dataSource?.id ?? '';
+  const selectedDataSourceId = useRef(dataSourceId);
+  selectedDataSourceId.current = dataSourceId;
   const [nodeCounts, setNodeCounts] = useState<Record<string, number>>({});
   const [indexCounts, setIndexCounts] = useState<Record<string, number>>({});
 
@@ -168,7 +171,7 @@ export const InflightQueries = ({
 
   useEffect(() => {
     return () => invalidatePendingLiveQueryResponses();
-  }, [dataSource?.id, invalidatePendingLiveQueryResponses]);
+  }, [dataSourceId, invalidatePendingLiveQueryResponses]);
 
   const location = useLocation();
   const history = useHistory();
@@ -187,7 +190,7 @@ export const InflightQueries = ({
   const [detectedTaskDetailSupported, setTaskDetailSupported] = useState<boolean>(false);
   const [detectedUserInfoVersionGate, setUserInfoVersionGate] = useState<boolean>(false);
   const [capabilityDataSourceId, setCapabilityDataSourceId] = useState<string | undefined>();
-  const capabilitiesAreCurrent = capabilityDataSourceId === dataSource?.id;
+  const capabilitiesAreCurrent = capabilityDataSourceId === dataSourceId;
   const wlmAvailable = capabilitiesAreCurrent && detectedWlmAvailable;
   const queryInsightWlmNavigationSupported =
     capabilitiesAreCurrent && detectedQueryInsightWlmNavigationSupported;
@@ -200,13 +203,13 @@ export const InflightQueries = ({
   const wlmCacheRef = useRef<Record<string, boolean>>({});
 
   const detectWlm = useCallback(async (): Promise<boolean> => {
-    const cacheKey = dataSource?.id || 'default';
+    const cacheKey = dataSourceId || 'default';
     if (wlmCacheRef.current[cacheKey] !== undefined) {
       return wlmCacheRef.current[cacheKey];
     }
 
     try {
-      const httpQuery = dataSource?.id ? { dataSourceId: dataSource.id } : undefined;
+      const httpQuery = dataSourceId ? { dataSourceId } : undefined;
       const res = await core.http.get('/api/_wlm/workload_group', { query: httpQuery });
       const hasValidStructure = Boolean(
         res && typeof res === 'object' && Array.isArray(res.workload_groups)
@@ -218,11 +221,11 @@ export const InflightQueries = ({
       wlmCacheRef.current[cacheKey] = false;
       return false;
     }
-  }, [core.http, dataSource?.id]);
+  }, [core.http, dataSourceId]);
 
   useEffect(() => {
     let cancelled = false;
-    const requestDataSourceId = dataSource?.id;
+    const requestDataSourceId = dataSourceId;
     const isCurrentDataSource = () =>
       !cancelled && requestDataSourceId === selectedDataSourceId.current;
 
@@ -273,11 +276,11 @@ export const InflightQueries = ({
     return () => {
       cancelled = true;
     };
-  }, [detectWlm, dataSource?.id]);
+  }, [detectWlm, dataSourceId]);
 
   useEffect(() => {
     let cancelled = false;
-    const requestDataSourceId = dataSource?.id;
+    const requestDataSourceId = dataSourceId;
     setSecurityProbed(false);
     (async () => {
       const status = await getSecurityPluginStatus(core.http, requestDataSourceId);
@@ -289,7 +292,7 @@ export const InflightQueries = ({
     return () => {
       cancelled = true;
     };
-  }, [core.http, dataSource?.id]);
+  }, [core.http, dataSourceId]);
 
   // Clean URL after extracting wlmGroupId
   useEffect(() => {
@@ -306,7 +309,7 @@ export const InflightQueries = ({
   }>({ total_completions: 0, total_cancellations: 0, total_failures: 0 });
 
   const fetchActiveWlmGroups = useCallback(async () => {
-    const requestDataSourceId = dataSource?.id;
+    const requestDataSourceId = dataSourceId;
     const isCurrentDataSource = () => requestDataSourceId === selectedDataSourceId.current;
     if (!isCurrentDataSource()) {
       return {};
@@ -395,7 +398,7 @@ export const InflightQueries = ({
       : [];
     setWlmGroupOptions(options);
     return idToNameMap;
-  }, [core.http, dataSource?.id, wlmGroupId, queryInsightWlmNavigationSupported]);
+  }, [core.http, dataSourceId, wlmGroupId, queryInsightWlmNavigationSupported]);
 
   const liveQueries = query?.response?.live_queries ?? [];
 
@@ -416,7 +419,7 @@ export const InflightQueries = ({
 
   const fetchLiveQueries = useCallback(
     async (idToNameMapParam?: Record<string, string>) => {
-      const requestDataSourceId = dataSource?.id;
+      const requestDataSourceId = dataSourceId;
       if (requestDataSourceId !== selectedDataSourceId.current) {
         return;
       }
@@ -428,7 +431,7 @@ export const InflightQueries = ({
       try {
         retrieved = await retrieveLiveQueries(
           core,
-          dataSource?.id,
+          requestDataSourceId,
           wlmGroupId,
           taskDetailSupported && showFinishedQueries
         );
@@ -608,7 +611,7 @@ export const InflightQueries = ({
       }
     },
     // deps for react-hooks/exhaustive-deps
-    [core, dataSource?.id, wlmGroupId, wlmGroupOptions, showFinishedQueries, taskDetailSupported]
+    [core, dataSourceId, wlmGroupId, wlmGroupOptions, showFinishedQueries, taskDetailSupported]
   );
 
   function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -627,7 +630,7 @@ export const InflightQueries = ({
   }
 
   const fetchLiveQueriesSafe = useCallback(async () => {
-    const sourceId = dataSource?.id ?? '';
+    const sourceId = dataSourceId;
     if (activeFetch.current?.sourceId === sourceId) return;
     const token = ++nextFetchToken.current;
     activeFetch.current = { sourceId, token };
@@ -651,7 +654,7 @@ export const InflightQueries = ({
       }
     }
   }, [
-    dataSource?.id,
+    dataSourceId,
     refreshInterval,
     fetchActiveWlmGroups,
     fetchLiveQueries,
