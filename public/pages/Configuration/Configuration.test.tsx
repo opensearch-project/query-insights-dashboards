@@ -390,6 +390,21 @@ describe('Configuration Component', () => {
     expect(mockCoreStart.notifications.toasts.addSuccess).not.toHaveBeenCalled();
   });
 
+  it('falls back to a retry hint when a save fails with an empty message', async () => {
+    const configInfo = jest.fn().mockRejectedValue(new Error(''));
+    renderConfiguration({ configInfo });
+
+    fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '7' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(mockCoreStart.notifications.toasts.addDanger).toHaveBeenCalledWith({
+        title: 'Unable to update Query Insights settings.',
+        text: 'Refresh the page and try again.',
+      });
+    });
+  });
+
   it('keeps unsaved values and shows a permission error when saving is forbidden', async () => {
     const forbiddenConfigInfo = jest.fn().mockRejectedValue({
       statusCode: 403,

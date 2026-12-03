@@ -486,7 +486,7 @@ const Configuration = ({
       } else {
         core.notifications.toasts.addDanger({
           title: QUERY_INSIGHTS_SETTINGS_UPDATE_FAILED_MESSAGE,
-          text: `${unsavedDataSource}${getErrorMessage(error) ?? 'Refresh the page and try again.'}`,
+          text: `${unsavedDataSource}${getErrorMessage(error) || 'Refresh the page and try again.'}`,
         });
       }
     } finally {
