@@ -39,6 +39,7 @@ import { DataSourceManagementPluginSetup } from 'src/plugins/data_source_managem
 import { useHistory, useLocation } from 'react-router-dom';
 import { LiveSearchQueryResponse } from '../../../types/types';
 import { retrieveLiveQueries } from '../../../common/utils/QueryUtils';
+import { parseBytes } from '../../../common/utils/MetricUtils';
 import { API_ENDPOINTS } from '../../../common/utils/apiendpoints';
 import { TaskDetailFlyout } from './TaskDetailFlyout';
 import {
@@ -72,6 +73,7 @@ import { useColumnVisibility, ColumnDef } from '../../hooks/useColumnVisibility'
 import { ColumnVisibilityPopover } from '../../components/ColumnVisibilityPopover';
 import {
   QUERY_SOURCE_BADGE_COLORS,
+  finishedPplIndices,
   liveQuerySource,
   pplIndices,
   pplQueryText,
@@ -452,13 +454,24 @@ export const InflightQueries = ({
               node_id: fq.node_id || '-',
               description: '',
               is_cancelled: fq.failed || false,
-              measurements: fq.measurements || {
-                latency: { number: 0 },
-                cpu: { number: 0 },
-                memory: { number: 0 },
+              measurements: {
+                ...fq.measurements,
+                // A finished entry is a Query Insights record, whose latency is in milliseconds.
+                // Running queries' rows carry nanoseconds, which the table and the flyout read.
+                latency: { number: (fq.measurements?.latency?.number || 0) * 1e6 },
+                cpu: fq.measurements?.cpu || { number: 0 },
+                memory: fq.measurements?.memory || { number: 0 },
               },
-              index: fq.indices?.join(', ') || '-',
+              // The indices every search of the entry read, as its flyout shows them. A PPL query
+              // that ran no search has none, so they're read from its text.
+              index:
+                (fq.indices?.length
+                  ? fq.indices.join(', ')
+                  : fq.query_source === 'PPL' && typeof fq.query_text === 'string'
+                    ? finishedPplIndices(fq.query_text).join(', ')
+                    : '') || '-',
               query_source: fq.query_source || 'DSL',
+              query_text: fq.query_source === 'PPL' ? fq.query_text : undefined,
               search_type: fq.search_type || '-',
               coordinator_node: fq.node_id || '-',
               node_label: fq.node_id || '-',
@@ -624,6 +637,8 @@ export const InflightQueries = ({
         accessor: (q) => (q as any).measurements?.memory?.number,
         type: 'number',
         unit: 'B',
+        // In the units the column shows, such as 40GB; a bare number is bytes.
+        parse: parseBytes,
       },
       {
         label: 'Status',
@@ -1524,10 +1539,12 @@ export const InflightQueries = ({
           const flyoutQueries = query?.response?.live_queries || [];
           const selectedItem = flyoutQueries.find((q) => q.id === selectedTaskId);
           if (!selectedItem) return null;
+          // An entry of the finished queries cache, rather than a running query.
+          const finished = (selectedItem as any)._finished === true;
           // Build a RichLiveQueryRecord-compatible object from the row
           const richTask = {
             id: selectedItem.id,
-            status: (selectedItem as any)._finished
+            status: finished
               ? (selectedItem as any)._status || 'completed'
               : selectedItem.is_cancelled
                 ? 'cancelled'
@@ -1545,6 +1562,8 @@ export const InflightQueries = ({
             user_roles: (selectedItem as any).user_roles,
             backend_roles: (selectedItem as any).backend_roles,
             _topNId: (selectedItem as any)._topNId,
+            // A query being cancelled is 'cancelled' too, but it's still running.
+            _finished: finished,
             _querySource: (selectedItem as LiveQueryRow).query_source,
             _queryText: (selectedItem as LiveQueryRow).query_text,
             // Direct fields for finished queries
@@ -1553,11 +1572,14 @@ export const InflightQueries = ({
             _nodeId: (selectedItem as any).node_id || selectedItem.coordinator_node,
             _totalShards: (selectedItem as any).total_shards,
             _source: (selectedItem as any).source,
+            _sourceTruncated: (selectedItem as any).source_truncated === true,
             _taskResourceUsages: (selectedItem as any).task_resource_usages,
+            finished_searches: selectedItem.finished_searches,
           };
           return (
             <TaskDetailFlyout
               task={richTask as any}
+              childSearches={(selectedItem as any).child_searches}
               userInfoSupported={userInfoSupported}
               onClose={() => setSelectedTaskId(null)}
               onRefresh={async () => {

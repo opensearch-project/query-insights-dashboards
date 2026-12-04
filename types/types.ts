@@ -16,6 +16,13 @@ export interface SearchQueryRecord {
   node_id: string;
   source: ISearchSource | string; // source can be ISearchSource object for versions before 3.5 and string for versions after 3.5
   source_truncated: boolean; // if source (as a string) is truncated
+  // 'DSL' for a search; for a query the SQL plugin reports, its language ('PPL'). Absent on records
+  // from versions before SQL/PPL reporting.
+  query_source?: string;
+  // For a SQL/PPL query, its text, which source_truncated says was cut. Such a record has no source.
+  query_text?: string;
+  // For a SQL/PPL query, the searches it ran. Only in verbose responses.
+  child_searches?: ChildSearches;
   labels: Record<string, string>;
   search_type: string;
   indices: string[];
@@ -99,6 +106,33 @@ export interface RichLiveQueryRecord {
   username?: string;
   user_roles?: string[];
   backend_roles?: string[];
+  // A running PPL query's searches that have finished, whose tasks are gone; their CPU and memory
+  // are part of the totals. Absent for a DSL search, and before any search finishes.
+  finished_searches?: FinishedSearches;
+}
+
+export interface FinishedSearches {
+  count: number;
+  cpu_nanos: number;
+  memory_bytes: number;
+}
+
+// The searches a SQL/PPL query ran, as its record keeps them: count is all of them, and searches
+// lists the first ones.
+export interface ChildSearches {
+  count: number;
+  searches: ChildSearch[];
+}
+
+export interface ChildSearch {
+  timestamp: number;
+  indices: string[];
+  total_shards: number;
+  latency_millis: number;
+  cpu_nanos: number;
+  memory_bytes: number;
+  failed: boolean;
+  wlm_group_id?: string;
 }
 
 // Finished query record — extends SearchQueryRecord with top_n_id and status

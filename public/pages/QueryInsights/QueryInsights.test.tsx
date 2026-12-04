@@ -108,12 +108,12 @@ const clickTypeOption = async (label: 'group' | 'query') => {
   fireEvent.click(btn);
 };
 
-const renderQueryInsights = (initialEntries = ['/']) =>
+const renderQueryInsights = (initialEntries = ['/'], queries = sampleQueries) =>
   render(
     <MemoryRouter initialEntries={initialEntries}>
       <DataSourceContext.Provider value={mockDataSourceContext}>
         <QueryInsights
-          queries={sampleQueries}
+          queries={queries}
           loading={false}
           onTimeChange={mockOnTimeChange}
           recentlyUsedRanges={[]}
@@ -279,6 +279,7 @@ describe('QueryInsights Component', () => {
         const expectedHeaders = [
           'Id',
           'Type',
+          'Query Source',
           'Query Count',
           'Timestamp',
           'Status',
@@ -343,6 +344,7 @@ describe('QueryInsights Component', () => {
         const expectedHeaders = [
           'Id',
           'Type',
+          'Query Source',
           'Query Count',
           'Average Latency',
           'Average CPU Time',
@@ -368,6 +370,7 @@ describe('QueryInsights Component', () => {
         const expectedHeaders = [
           'Id',
           'Type',
+          'Query Source',
           'Timestamp',
           'Status',
           'Latency',
@@ -401,6 +404,7 @@ describe('QueryInsights Component', () => {
         const expectedHeaders = [
           'Id',
           'Type',
+          'Query Source',
           'Query Count',
           'Timestamp',
           'Status',
@@ -419,6 +423,97 @@ describe('QueryInsights Component', () => {
     } catch (_error) {
       console.log('Skipping filter test - Type filter not available');
     }
+  });
+
+  describe('Query source column', () => {
+    // A PPL query's record as the list reads it: it names no indices, and the list leaves out sources.
+    const pplQuery = {
+      ...sampleQueries[0],
+      id: 'ppl-record-1',
+      query_source: 'PPL',
+      indices: undefined,
+      search_type: undefined,
+    };
+
+    const mainTable = () => {
+      const tables = screen.getAllByRole('table');
+      return tables[tables.length - 1];
+    };
+    const rowOf = (id: string) => within(mainTable()).getByText(id).closest('tr') as HTMLElement;
+
+    it('shows whether each query is PPL or DSL', async () => {
+      await act(async () => {
+        renderQueryInsights(['/'], [pplQuery, ...sampleQueries]);
+      });
+
+      await waitFor(() =>
+        expect(within(mainTable()).getByText('ppl-record-1')).toBeInTheDocument()
+      );
+      const ppl = within(rowOf('ppl-record-1'));
+      expect(ppl.getByText('PPL')).toBeInTheDocument();
+      // A search that names no source is a DSL search, as is a group of similar searches.
+      expect(within(rowOf(sampleQueries[0].id)).getByText('DSL')).toBeInTheDocument();
+      expect(within(rowOf(sampleQueries[1].id)).getByText('DSL')).toBeInTheDocument();
+    });
+
+    // A PPL query's record names no workload group: each of its searches has its own.
+    const pplWithoutGroup = { ...pplQuery, wlm_group_id: undefined };
+
+    it("shows N/A as a PPL query's workload group", async () => {
+      mockHttp.get.mockResolvedValue({ workload_groups: [] });
+      // A search without one still shows the default group, as before.
+      const searchWithoutGroup = {
+        ...sampleQueries[0],
+        id: 'dsl-no-group',
+        group_by: 'NONE',
+        wlm_group_id: undefined,
+      };
+      await act(async () => {
+        renderQueryInsights(['/'], [pplWithoutGroup, searchWithoutGroup]);
+      });
+
+      await waitFor(() =>
+        expect(within(mainTable()).getByText('ppl-record-1')).toBeInTheDocument()
+      );
+      const ppl = within(rowOf('ppl-record-1'));
+      expect(ppl.getByText('N/A')).toBeInTheDocument();
+      expect(ppl.queryByText('DEFAULT_WORKLOAD_GROUP')).not.toBeInTheDocument();
+      expect(within(rowOf('dsl-no-group')).getByText('DEFAULT_WORKLOAD_GROUP')).toBeInTheDocument();
+    });
+
+    it('counts a PPL query under N/A in the chart by WLM group', async () => {
+      mockHttp.get.mockResolvedValue({ workload_groups: [] });
+      await act(async () => {
+        renderQueryInsights(['/'], [pplWithoutGroup, ...sampleQueries]);
+      });
+
+      const groupBySelect = screen.getAllByRole('combobox')[0];
+      await act(async () => {
+        fireEvent.change(groupBySelect, { target: { value: 'wlm' } });
+      });
+
+      const title = await screen.findByText('Queries by WLM Group');
+      const chartPanel = title.closest('.euiPanel') as HTMLElement;
+      expect(within(chartPanel).getByText('N/A')).toBeInTheDocument();
+      expect(within(chartPanel).queryByText('Unknown')).not.toBeInTheDocument();
+    });
+
+    it('filters by query source', async () => {
+      await act(async () => {
+        renderQueryInsights(['/'], [pplQuery, ...sampleQueries]);
+      });
+
+      await act(async () => {
+        fireEvent.change(screen.getByPlaceholderText('e.g. latency >= 100 AND type = query'), {
+          target: { value: 'query_source = PPL' },
+        });
+      });
+
+      await waitFor(() => {
+        expect(within(mainTable()).getByText('ppl-record-1')).toBeInTheDocument();
+        expect(within(mainTable()).queryByText(sampleQueries[0].id)).not.toBeInTheDocument();
+      });
+    });
   });
 
   describe('WLM functions', () => {
@@ -773,6 +868,26 @@ describe('QueryInsights Component', () => {
       });
     });
 
+    it('filters by memory in the units the column shows', async () => {
+      mockHttp.get.mockResolvedValue({ workload_groups: [] });
+      await act(async () => {
+        renderQueryInsights();
+      });
+
+      // The queries used 200 KB, 166.33 KB and 79.3 KB: only the first is above 190 KB, though
+      // all are above 190 bytes.
+      const searchInput = screen.getByPlaceholderText('e.g. latency >= 100 AND type = query');
+      await act(async () => {
+        fireEvent.change(searchInput, { target: { value: 'type = query AND memory > 190KB' } });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('a2e1c822-3e3c-4d1b-adb2-258e04f96f78')).toBeInTheDocument();
+        expect(screen.queryByText('a2e1c822-3e3c-4d1b-adb2-9f73af094b43')).not.toBeInTheDocument();
+        expect(screen.queryByText('7cd4c7f1-3803-4c5e-a41c-258e04f96f78')).not.toBeInTheDocument();
+      });
+    });
+
     it('filters by wlm_group_id in free-text search', async () => {
       mockHttp.get.mockResolvedValue({ workload_groups: [] });
       await act(async () => {
@@ -1093,7 +1208,7 @@ describe('QueryInsights - user-info column interactions', () => {
       const columnHeaders = within(mainTable).getAllByRole('columnheader');
       const headerCell = columnHeaders.find((h) => h.textContent?.includes(header));
       const sortButton = headerCell?.querySelector('button') ?? headerCell;
-      // eslint-disable-next-line no-await-in-loop
+
       await act(async () => {
         fireEvent.click(sortButton as HTMLElement);
       });

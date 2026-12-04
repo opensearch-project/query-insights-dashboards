@@ -6,6 +6,8 @@
 import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import ReactECharts from 'echarts-for-react';
 import {
+  EuiBadge,
+  EuiBasicTableColumn,
   EuiButton,
   EuiInMemoryTable,
   EuiCodeBlock,
@@ -16,6 +18,7 @@ import {
   EuiHorizontalRule,
   EuiPanel,
   EuiSpacer,
+  EuiText,
   EuiTitle,
 } from '@elastic/eui';
 import { useHistory, useLocation } from 'react-router-dom';
@@ -24,12 +27,21 @@ import { DataSourceManagementPluginSetup } from 'src/plugins/data_source_managem
 import { Task } from '../../../types/types';
 import QuerySummary from './Components/QuerySummary';
 import { DataSourceContext, QUERY_INSIGHTS } from '../TopNQueries/TopNQueries';
-import { SearchQueryRecord } from '../../../types/types';
+import { ChildSearch, SearchQueryRecord } from '../../../types/types';
 import { PageHeader } from '../../components/PageHeader';
 import { QueryInsightsDashboardsPluginStartDependencies } from '../../types';
 import { retrieveQueryById } from '../../../common/utils/QueryUtils';
+import { calculateMemory, calculateMetric } from '../../../common/utils/MetricUtils';
+import {
+  CPU_TIME,
+  INDICES,
+  LATENCY,
+  MEMORY_USAGE,
+  TIMESTAMP,
+  TOTAL_SHARDS,
+} from '../../../common/constants';
 import { QueryInsightsDataSourceMenu } from '../../components/DataSourcePicker';
-import { formatQueryDisplay } from '../../utils/query-formatter-utils';
+import { formatQueryDisplay, isDslQuery } from '../../utils/query-formatter-utils';
 import { getDataSourceFromUrl } from '../../utils/datasource-utils';
 import {
   getVersionOnce,
@@ -211,6 +223,50 @@ const QueryDetails = ({
     </EuiFlexGrid>
   );
 
+  // The searches a SQL/PPL query ran, as its record lists them.
+  const searchColumns: Array<EuiBasicTableColumn<ChildSearch>> = [
+    {
+      field: 'timestamp',
+      name: TIMESTAMP,
+      render: (timestamp: number) => convertTime(timestamp),
+      sortable: true,
+    },
+    {
+      field: 'indices',
+      name: INDICES,
+      render: (indices: string[]) => (indices || []).join(', ') || '-',
+    },
+    {
+      field: 'latency_millis',
+      name: LATENCY,
+      render: (millis: number) => calculateMetric(millis, 1, 'ms'),
+      sortable: true,
+    },
+    {
+      field: 'cpu_nanos',
+      name: CPU_TIME,
+      render: (nanos: number) => calculateMetric(nanos, 1, 'ms', 1000000),
+      sortable: true,
+    },
+    {
+      field: 'memory_bytes',
+      name: MEMORY_USAGE,
+      render: (bytes: number) => calculateMemory(bytes, 1),
+      sortable: true,
+    },
+    {
+      field: 'total_shards',
+      name: TOTAL_SHARDS,
+    },
+    {
+      field: 'failed',
+      name: 'Status',
+      render: (failed: boolean) => (
+        <EuiBadge color={failed ? 'danger' : 'success'}>{failed ? 'Failed' : 'Completed'}</EuiBadge>
+      ),
+    },
+  ];
+
   const shardColumns = [
     {
       field: 'action',
@@ -237,6 +293,15 @@ const QueryDetails = ({
   ];
 
   const queryDisplay = formatQueryDisplay(query);
+  // A PPL query's text, in query_text, is shown as written, and isn't a body the profiler can run.
+  const isDsl = !query || isDslQuery(query);
+  // A SQL/PPL query's record counts every search it ran and lists the first ones.
+  const searches = query?.child_searches?.searches || [];
+  const searchCount = query?.child_searches?.count ?? searches.length;
+  // A search's coordinator task is the one whose parent isn't listed: none (-1) for a search sent on
+  // its own, or the SQL/PPL query's task for a search such a query ran. Its shard tasks follow.
+  const listedTaskIds = new Set((query?.task_resource_usages || []).map((t) => t.taskId));
+  const isCoordinatorTask = (task: Task) => !listedTaskIds.has(task.parentTaskId);
 
   return (
     <div>
@@ -283,7 +348,7 @@ const QueryDetails = ({
               </EuiTitle>
               <EuiHorizontalRule margin="xs" />
               {query.task_resource_usages
-                .filter((t) => t.parentTaskId === -1)
+                .filter(isCoordinatorTask)
                 .map((t) => renderCoordinatorSummary(t))}
               <EuiSpacer size="m" />
               <EuiTitle size="xs">
@@ -291,7 +356,7 @@ const QueryDetails = ({
               </EuiTitle>
               <EuiHorizontalRule margin="xs" />
               <EuiInMemoryTable
-                items={query.task_resource_usages.filter((t) => t.parentTaskId !== -1)}
+                items={query.task_resource_usages.filter((t) => !isCoordinatorTask(t))}
                 columns={shardColumns}
                 itemId="taskId"
                 pagination={{ initialPageSize: 10, showPerPageOptions: false }}
@@ -309,7 +374,8 @@ const QueryDetails = ({
                     <h2>Query</h2>
                   </EuiTitle>
                 </EuiFlexItem>
-                {queryDisplay && !queryDisplay.includes('...truncated') && (
+                {/* A cut source isn't a body the profiler can run. */}
+                {isDsl && queryDisplay && !query?.source_truncated && (
                   <EuiFlexItem grow={false}>
                     <EuiButton
                       size="s"
@@ -345,7 +411,7 @@ const QueryDetails = ({
               <EuiHorizontalRule margin="xs" />
               <EuiSpacer size="xs" />
               <EuiCodeBlock
-                language="jsx"
+                language={isDsl ? 'jsx' : undefined}
                 paddingSize="m"
                 fontSize="s"
                 overflowHeight={600}
@@ -355,20 +421,49 @@ const QueryDetails = ({
               </EuiCodeBlock>
             </EuiPanel>
           </EuiFlexItem>
-          <EuiFlexItem grow={1} style={{ alignSelf: 'start', minWidth: 0 }}>
-            <EuiPanel data-test-subj={'query-details-latency-chart'}>
-              <EuiTitle size="xs">
-                <h2>Latency</h2>
+          {/* The chart shows a search's phases; a PPL query has none of its own. */}
+          {isDsl && (
+            <EuiFlexItem grow={1} style={{ alignSelf: 'start', minWidth: 0 }}>
+              <EuiPanel data-test-subj={'query-details-latency-chart'}>
+                <EuiTitle size="xs">
+                  <h2>Latency</h2>
+                </EuiTitle>
+                <EuiHorizontalRule margin="xs" />
+                <ReactECharts
+                  option={chartOptions}
+                  style={{ height: 120, width: '100%' }}
+                  opts={{ renderer: 'svg' }}
+                />
+              </EuiPanel>
+            </EuiFlexItem>
+          )}
+        </EuiFlexGroup>
+        {!isDsl && (
+          <>
+            <EuiSpacer size="m" />
+            <EuiPanel data-test-subj={'query-details-searches'}>
+              <EuiTitle size="s">
+                <h2>Searches ({searchCount.toLocaleString()})</h2>
               </EuiTitle>
+              <EuiText size="s" color="subdued">
+                <p>
+                  The searches this query ran. Its CPU time and memory usage include theirs.
+                  {searchCount > searches.length &&
+                    ` The first ${searches.length.toLocaleString()} are listed.`}
+                </p>
+              </EuiText>
               <EuiHorizontalRule margin="xs" />
-              <ReactECharts
-                option={chartOptions}
-                style={{ height: 120, width: '100%' }}
-                opts={{ renderer: 'svg' }}
+              <EuiInMemoryTable
+                tableCaption="Searches this query ran"
+                items={searches}
+                columns={searchColumns}
+                sorting={{ sort: { field: 'latency_millis', direction: 'desc' } }}
+                pagination={{ initialPageSize: 10, pageSizeOptions: [10, 25, 50, 100] }}
+                message="No searches were recorded for this query."
               />
             </EuiPanel>
-          </EuiFlexItem>
-        </EuiFlexGroup>
+          </>
+        )}
       </EuiFlexItem>
     </div>
   );
