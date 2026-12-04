@@ -84,6 +84,7 @@ import { useColumnVisibility, ColumnDef } from '../../hooks/useColumnVisibility'
 import { ColumnVisibilityPopover } from '../../components/ColumnVisibilityPopover';
 import { getSecurityPluginStatus, SecurityPluginStatus } from '../../utils/datasource-utils';
 import { QUERY_SOURCE_BADGE_COLORS } from '../../utils/live-query-utils';
+import { isDslQuery } from '../../utils/query-formatter-utils';
 
 // --- constants for field names and defaults ---
 const TIMESTAMP_FIELD = 'timestamp';
@@ -95,6 +96,9 @@ const INDICES_FIELD = 'indices';
 // A record's language: PPL for a query the SQL plugin reported, else DSL. Records from before
 // SQL/PPL reporting, and groups of similar searches, carry no query_source.
 const querySourceOf = (q: SearchQueryRecord): string => q.query_source || 'DSL';
+
+// The workload group shown for a query that has none of its own, as Live Queries shows it.
+const NO_WLM_GROUP = 'N/A';
 
 // Whether a record is a PPL query or a DSL search. It depends on nothing in the component.
 const QUERY_SOURCE_COLUMN: Array<EuiBasicTableColumn<SearchQueryRecord> & { id?: string }> = [
@@ -817,6 +821,9 @@ const QueryInsights = ({
               render: (wlmGroupId: string, q: SearchQueryRecord) => {
                 if (q.group_by === 'SIMILARITY')
                   return <EuiBadge color="hollow">Aggregated</EuiBadge>;
+                // A SQL or PPL query has no workload group of its own: its searches each have
+                // theirs, which its details list. Shown as Live Queries shows a query without one.
+                if (!wlmGroupId && !isDslQuery(q)) return <span>{NO_WLM_GROUP}</span>;
                 const groupId = wlmGroupId || DEFAULT_WORKLOAD_GROUP;
                 const displayName =
                   groupId === DEFAULT_WORKLOAD_GROUP
@@ -1070,7 +1077,8 @@ const QueryInsights = ({
         } else if (chartGroupBy === 'username') {
           key = q.username || 'Unknown';
         } else {
-          const wlmId = q.wlm_group_id || 'Unknown';
+          // As the WLM Group column labels a SQL or PPL query, which has no group of its own.
+          const wlmId = q.wlm_group_id || (isDslQuery(q) ? 'Unknown' : NO_WLM_GROUP);
           key = wlmIdToNameMap[wlmId] || wlmId;
         }
         counts[key] = (counts[key] || 0) + 1;
