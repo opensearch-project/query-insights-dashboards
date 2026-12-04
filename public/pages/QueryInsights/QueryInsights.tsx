@@ -55,6 +55,7 @@ import {
   calculateMemory,
   calculateMetric,
   calculateMetricNumber,
+  parseBytes,
 } from '../../../common/utils/MetricUtils';
 import { getOpaqueId } from '../../../common/utils/QueryUtils';
 import { parseDateString } from '../../../common/utils/DateUtils';
@@ -444,6 +445,8 @@ const QueryInsights = ({
         accessor: (q) => q.measurements?.memory?.number,
         type: 'number',
         unit: 'B',
+        // In the units the column shows, such as 40GB; a bare number is bytes.
+        parse: parseBytes,
       },
       {
         label: 'Query Count',

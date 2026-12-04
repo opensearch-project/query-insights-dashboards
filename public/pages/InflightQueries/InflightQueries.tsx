@@ -39,6 +39,7 @@ import { DataSourceManagementPluginSetup } from 'src/plugins/data_source_managem
 import { useHistory, useLocation } from 'react-router-dom';
 import { LiveSearchQueryResponse } from '../../../types/types';
 import { retrieveLiveQueries } from '../../../common/utils/QueryUtils';
+import { parseBytes } from '../../../common/utils/MetricUtils';
 import { API_ENDPOINTS } from '../../../common/utils/apiendpoints';
 import { TaskDetailFlyout } from './TaskDetailFlyout';
 import {
@@ -636,6 +637,8 @@ export const InflightQueries = ({
         accessor: (q) => (q as any).measurements?.memory?.number,
         type: 'number',
         unit: 'B',
+        // In the units the column shows, such as 40GB; a bare number is bytes.
+        parse: parseBytes,
       },
       {
         label: 'Status',

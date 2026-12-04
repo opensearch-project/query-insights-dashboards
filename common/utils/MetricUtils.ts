@@ -35,6 +35,31 @@ export function calculateMemory(
   return defaultMsg;
 }
 
+/** Bytes in each unit, in steps of 1,024, as calculateMemory and Live Queries show memory. */
+const BYTES_PER_UNIT: Record<string, number> = {
+  '': 1,
+  k: 1024,
+  m: 1024 ** 2,
+  g: 1024 ** 3,
+  t: 1024 ** 4,
+  p: 1024 ** 5,
+};
+
+/**
+ * A memory amount typed in a filter, in bytes. It can have a unit, as the memory columns show it:
+ * B, KB, MB, GB, TB or PB, in any case and in steps of 1,024, such as "40GB" or "1.5 mb", or the
+ * same without the B, as OpenSearch writes byte sizes ("512k"). A bare number is bytes. NaN if the
+ * value is neither.
+ */
+export function parseBytes(value: string): number {
+  const text = value.trim();
+  if (text !== '' && !isNaN(Number(text))) {
+    return Number(text);
+  }
+  const match = /^(\d+(?:\.\d+)?|\.\d+)\s*([kmgtp]?)b?$/i.exec(text);
+  return match ? parseFloat(match[1]) * BYTES_PER_UNIT[match[2].toLowerCase()] : NaN;
+}
+
 export function calculateMetricNumber(value?: number, count?: number, factor: number = 1): number {
   if (value !== undefined && count !== undefined && count !== 0 && factor !== 0) {
     return value / count / factor;
