@@ -461,12 +461,14 @@ export const InflightQueries = ({
                 cpu: fq.measurements?.cpu || { number: 0 },
                 memory: fq.measurements?.memory || { number: 0 },
               },
-              // A finished PPL entry's text is in query_text. Its indices are the ones its text
-              // names plus those of the searches it lists, joined as a running PPL query's are.
+              // The indices every search of the entry read, as its flyout shows them. A PPL query
+              // that ran no search has none, so they're read from its text.
               index:
-                fq.query_source === 'PPL' && typeof fq.query_text === 'string'
-                  ? finishedPplIndices(fq.query_text, fq.child_searches?.searches).join(',') || '-'
-                  : fq.indices?.join(', ') || '-',
+                (fq.indices?.length
+                  ? fq.indices.join(', ')
+                  : fq.query_source === 'PPL' && typeof fq.query_text === 'string'
+                    ? finishedPplIndices(fq.query_text).join(', ')
+                    : '') || '-',
               query_source: fq.query_source || 'DSL',
               query_text: fq.query_source === 'PPL' ? fq.query_text : undefined,
               search_type: fq.search_type || '-',

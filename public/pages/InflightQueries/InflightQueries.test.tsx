@@ -2354,17 +2354,20 @@ describe('InflightQueries - PPL queries', () => {
 
   it('lists the searches a finished PPL query ran from its entry', async () => {
     await renderPage(
-      withFinishedPpl({
-        count: 2,
-        searches: [
-          childSearch(1640995200100, ['qibig'], 120, 2),
-          // A join's right side, which the text doesn't name with source=.
-          childSearch(1640995200200, ['qibig_right'], 95),
-        ],
-      })
+      withFinishedPpl(
+        {
+          count: 2,
+          searches: [
+            childSearch(1640995200100, ['qibig'], 120, 2),
+            // A join's right side, which the text doesn't name with source=.
+            childSearch(1640995200200, ['qibig_right'], 95),
+          ],
+        },
+        { indices: ['qibig', 'qibig_right'] }
+      )
     );
     const row = within(rowOf(FINISHED_ID));
-    expect(row.getByText('qibig,qibig_right')).toBeInTheDocument();
+    expect(row.getByText('qibig, qibig_right')).toBeInTheDocument();
 
     row.getByText(FINISHED_ID).click();
     const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
@@ -2380,6 +2383,43 @@ describe('InflightQueries - PPL queries', () => {
     expect(searches.getAllByText('Completed')).toHaveLength(2);
     // Their tasks have ended, so there are none to list.
     expect(flyout.queryByText('Shard Tasks')).not.toBeInTheDocument();
+  });
+
+  it('shows every index a finished PPL query read, as its flyout does', async () => {
+    // The entry names the indices of all 150 searches; it lists only the first ones.
+    await renderPage(
+      withFinishedPpl(
+        {
+          count: 150,
+          searches: [
+            childSearch(1640995200100, ['qibig'], 120),
+            childSearch(1640995200200, ['qibig_right'], 95),
+          ],
+        },
+        { indices: ['qibig', 'qibig_right', 'qibig_late'] }
+      )
+    );
+    const row = within(rowOf(FINISHED_ID));
+    expect(row.getByText('qibig, qibig_right, qibig_late')).toBeInTheDocument();
+
+    row.getByText(FINISHED_ID).click();
+    const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    expect(flyout.getByText('qibig, qibig_right, qibig_late')).toBeInTheDocument();
+  });
+
+  it('reads no index from a cut query text when the entry names them', async () => {
+    await renderPage(
+      withFinishedPpl(undefined, {
+        query_text: 'source=qib',
+        source_truncated: true,
+        indices: ['qibig'],
+      })
+    );
+
+    const row = within(rowOf(FINISHED_ID));
+    expect(row.getByText('qibig')).toBeInTheDocument();
+    expect(row.queryByText('qib')).not.toBeInTheDocument();
   });
 
   it('says when a finished PPL query ran more searches than its entry lists', async () => {
