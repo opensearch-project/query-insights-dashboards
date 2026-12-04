@@ -2409,6 +2409,25 @@ describe('InflightQueries - PPL queries', () => {
     expect(flyout.getByText('qibig, qibig_right, qibig_late')).toBeInTheDocument();
   });
 
+  it("leaves Total Shards out of a finished PPL query's flyout, but not a search's", async () => {
+    await renderPage(withFinishedPpl(undefined, { indices: ['qibig'], total_shards: 7 }));
+
+    within(rowOf(FINISHED_ID)).getByText(FINISHED_ID).click();
+    const pplTitle = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    // The shards are its searches', which Query details leaves out too.
+    expect(
+      within(pplTitle.closest('.euiFlyout') as HTMLElement).queryByText('Total Shards')
+    ).toBeNull();
+    cleanup();
+
+    await renderPage(withFinishedSearch({ total_shards: 7 }));
+    within(rowOf(SEARCH_ID)).getByText(SEARCH_ID).click();
+    const searchTitle = await screen.findByText(`Task ID - ${SEARCH_ID}`);
+    const flyout = within(searchTitle.closest('.euiFlyout') as HTMLElement);
+    expect(flyout.getByText('Total Shards')).toBeInTheDocument();
+    expect(flyout.getByText('7')).toBeInTheDocument();
+  });
+
   it('reads no index from a cut query text when the entry names them', async () => {
     await renderPage(
       withFinishedPpl(undefined, {
