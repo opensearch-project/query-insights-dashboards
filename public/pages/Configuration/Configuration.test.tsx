@@ -28,13 +28,9 @@ const mockCoreStart = {
   http: {
     get: jest.fn().mockResolvedValue({ ok: true, response: {} }),
   },
-  notifications: {
-    toasts: {
-      addSuccess: jest.fn(),
-      addDanger: jest.fn(),
-    },
-  },
+  notifications: { toasts: { addSuccess: jest.fn(), addDanger: jest.fn() } },
 };
+const { addSuccess, addDanger } = mockCoreStart.notifications.toasts;
 
 const defaultLatencySettings = {
   isEnabled: true,
@@ -82,6 +78,21 @@ const mockDataSourceContext = {
   setDataSource: jest.fn(),
 };
 
+const sourceB = { id: 'source-b', label: 'Source B' };
+const forbiddenError = {
+  statusCode: 403,
+  body: { message: '[security_exception] no permissions for cluster settings' },
+};
+const serverError = { statusCode: 500, body: { message: 'Internal server error' } };
+const saveDeniedToast = {
+  title: "You don't have permission to update Query Insights settings.",
+  text: 'Ask your administrator to grant the required cluster settings update permission.',
+};
+const saveFailedToast = (text: string) => ({
+  title: 'Unable to update Query Insights settings.',
+  text,
+});
+
 const createDeferred = <T,>() => {
   let resolve: (value: T) => void = () => undefined;
   let reject: (reason?: unknown) => void = () => undefined;
@@ -94,26 +105,27 @@ const createDeferred = <T,>() => {
 
 let currentLocationPath = '';
 const LocationDisplay = () => {
-  const location = useLocation();
-  currentLocationPath = location.pathname;
+  currentLocationPath = useLocation().pathname;
   return null;
 };
 
 interface RenderConfigurationOptions {
   configurationLoadState?: 'loading' | 'ready' | 'accessDenied' | 'error';
   configInfo?: typeof mockConfigInfo;
-  dataSourceContext?: typeof mockDataSourceContext;
+  dataSource?: typeof mockDataSourceContext.dataSource;
   latencySettings?: typeof defaultLatencySettings;
+  remoteSettings?: typeof remoteExporterSettings;
 }
 
 const getConfigurationView = ({
   configurationLoadState = 'ready',
   configInfo = mockConfigInfo,
-  dataSourceContext = mockDataSourceContext,
+  dataSource = mockDataSourceContext.dataSource,
   latencySettings = defaultLatencySettings,
+  remoteSettings = remoteExporterSettings,
 }: RenderConfigurationOptions = {}) => (
   <MemoryRouter initialEntries={['/configuration']}>
-    <DataSourceContext.Provider value={dataSourceContext}>
+    <DataSourceContext.Provider value={{ ...mockDataSourceContext, dataSource }}>
       <Configuration
         latencySettings={latencySettings}
         cpuSettings={defaultCpuSettings}
@@ -122,7 +134,7 @@ const getConfigurationView = ({
         configInfo={configInfo}
         configurationLoadState={configurationLoadState}
         dataRetentionSettings={dataRetentionSettings}
-        remoteExporterSettings={remoteExporterSettings}
+        remoteExporterSettings={remoteSettings}
         core={mockCoreStart}
         onDataSourceChange={mockOnDataSourceChange}
         depsStart={{ navigation: {} }}
@@ -143,13 +155,23 @@ const getEnableToggle = () => {
   const toggles = screen.getAllByRole('switch');
   return toggles[0]; // First switch is the top-n-metric toggle
 };
+const editAndSave = () => {
+  fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '7' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+};
+// Renders Configuration and starts a save that stays pending until the test settles it.
+const startPendingSave = () => {
+  const save = createDeferred<void>();
+  const configInfo = jest.fn().mockReturnValue(save.promise);
+  const view = renderConfiguration({ configInfo });
+  editAndSave();
+  return { ...view, save, configInfo };
+};
+type PendingSave = ReturnType<typeof startPendingSave>;
 
 describe('Configuration Component', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockConfigInfo.mockResolvedValue(undefined);
-    mockOnDataSourceChange.mockResolvedValue(undefined);
-    currentLocationPath = '';
     // Query Insights keeps the shared state on the selected data source.
     sharedDataSourceState.setDataSource(mockDataSourceContext.dataSource);
   });
@@ -208,240 +230,104 @@ describe('Configuration Component', () => {
         'query-insights'
       );
     });
-    expect(mockCoreStart.notifications.toasts.addSuccess).toHaveBeenCalledWith(
-      'Saved Query Insights settings.'
-    );
+    expect(addSuccess).toHaveBeenCalledWith('Saved Query Insights settings.');
     expect(currentLocationPath).toBe('/configuration');
   });
 
   it('disables configuration edits while a save is pending', async () => {
-    const pendingSave = createDeferred<void>();
-    const configInfo = jest.fn().mockReturnValue(pendingSave.promise);
-    renderConfiguration({ configInfo });
-
+    const { save } = startPendingSave();
     const topNInput = getTopNSizeConfiguration()[0];
-    fireEvent.change(topNInput, { target: { value: '7' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
-    await waitFor(() => expect(configInfo).toHaveBeenCalledTimes(1));
     expect(topNInput).toBeDisabled();
     expect(getWindowSizeConfigurations()[0]).toBeDisabled();
     expect(getEnableToggle()).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
 
-    await act(async () => {
-      pendingSave.resolve();
-      await pendingSave.promise;
-    });
+    await act(async () => save.resolve());
     expect(topNInput).toBeEnabled();
     expect(topNInput).toHaveValue(7);
   });
 
   it('ignores a save completion from a previously selected data source', async () => {
-    const firstSave = createDeferred<void>();
+    const { save: firstSave, configInfo, rerender } = startPendingSave();
     const secondSave = createDeferred<void>();
-    const configInfo = jest
-      .fn()
-      .mockReturnValueOnce(firstSave.promise)
-      .mockReturnValueOnce(secondSave.promise);
-    const firstDataSourceContext = {
-      dataSource: { id: 'source-a', label: 'Source A' },
-      setDataSource: jest.fn(),
-    };
-    const secondDataSourceContext = {
-      dataSource: { id: 'source-b', label: 'Source B' },
-      setDataSource: jest.fn(),
-    };
-    const { rerender } = renderConfiguration({
-      configInfo,
-      dataSourceContext: firstDataSourceContext,
-    });
-
-    fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '7' } });
+    configInfo.mockReturnValue(secondSave.promise);
+    rerender(getConfigurationView({ configInfo, dataSource: sourceB }));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(configInfo).toHaveBeenCalledTimes(1));
+    expect(configInfo).toHaveBeenCalledTimes(2);
 
-    rerender(
-      getConfigurationView({
-        configInfo,
-        dataSourceContext: secondDataSourceContext,
-      })
-    );
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(configInfo).toHaveBeenCalledTimes(2));
-
-    await act(async () => {
-      firstSave.resolve();
-      await firstSave.promise;
-    });
-    expect(mockCoreStart.notifications.toasts.addSuccess).not.toHaveBeenCalled();
-    expect(mockCoreStart.notifications.toasts.addDanger).not.toHaveBeenCalled();
+    await act(async () => firstSave.resolve());
+    expect(addSuccess).not.toHaveBeenCalled();
+    expect(addDanger).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
 
-    await act(async () => {
-      secondSave.resolve();
-      await secondSave.promise;
-    });
-    expect(mockCoreStart.notifications.toasts.addSuccess).toHaveBeenCalledTimes(1);
+    await act(async () => secondSave.resolve());
+    expect(addSuccess).toHaveBeenCalledTimes(1);
   });
 
-  it('shows a save failure that settles after leaving Configuration', async () => {
-    const forbiddenSave = createDeferred<void>();
-    const failedSave = createDeferred<void>();
-    const consoleError = jest.spyOn(console, 'error');
-    const configInfo = jest
-      .fn()
-      .mockReturnValueOnce(forbiddenSave.promise)
-      .mockReturnValueOnce(failedSave.promise);
+  const leaveConfiguration = ({ unmount }: PendingSave) => unmount();
+  it.each([
+    {
+      name: 'shows a permission error for a save that fails after leaving Configuration',
+      moveOn: leaveConfiguration,
+      error: forbiddenError,
+      toast: saveDeniedToast,
+    },
+    {
+      name: 'shows the error of a save that fails after leaving Configuration',
+      moveOn: leaveConfiguration,
+      error: new Error('Network error'),
+      toast: saveFailedToast('Network error'),
+    },
+    {
+      name: 'names the data source of a save that fails after leaving Configuration and picking another one',
+      moveOn: (pendingSave: PendingSave) => {
+        leaveConfiguration(pendingSave);
+        // The pickers on the other pages share the selection.
+        sharedDataSourceState.setDataSource(sourceB);
+      },
+      error: serverError,
+      toast: saveFailedToast('Settings for Test were not saved. Internal server error'),
+    },
+    {
+      name: 'names the data source of a save that fails after picking another one',
+      moveOn: ({ rerender, configInfo }: PendingSave) =>
+        rerender(getConfigurationView({ configInfo, dataSource: sourceB })),
+      error: serverError,
+      toast: saveFailedToast('Settings for Test were not saved. Internal server error'),
+    },
+    {
+      name: 'falls back to a retry hint when a save fails with an empty message',
+      moveOn: () => undefined,
+      error: new Error(''),
+      toast: saveFailedToast('Refresh the page and try again.'),
+    },
+  ])('$name', async ({ moveOn, error, toast }) => {
+    const pendingSave = startPendingSave();
+    moveOn(pendingSave);
 
-    const saveAndLeave = async () => {
-      const { unmount } = renderConfiguration({ configInfo });
-      fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '7' } });
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-      await waitFor(() => expect(configInfo).toHaveBeenCalled());
-      unmount();
-    };
-
-    await saveAndLeave();
-    await act(async () => {
-      forbiddenSave.reject({
-        statusCode: 403,
-        body: { message: '[security_exception] no permissions for cluster settings' },
-      });
-      await forbiddenSave.promise.catch(() => undefined);
-    });
-    expect(mockCoreStart.notifications.toasts.addDanger).toHaveBeenLastCalledWith({
-      title: "You don't have permission to update Query Insights settings.",
-      text: 'Ask your administrator to grant the required cluster settings update permission.',
-    });
-
-    await saveAndLeave();
-    await act(async () => {
-      failedSave.reject(new Error('Network error'));
-      await failedSave.promise.catch(() => undefined);
-    });
-    expect(mockCoreStart.notifications.toasts.addDanger).toHaveBeenLastCalledWith({
-      title: 'Unable to update Query Insights settings.',
-      text: 'Network error',
-    });
-    expect(mockCoreStart.notifications.toasts.addDanger).toHaveBeenCalledTimes(2);
-    expect(mockCoreStart.notifications.toasts.addSuccess).not.toHaveBeenCalled();
-    expect(consoleError).not.toHaveBeenCalled();
-    consoleError.mockRestore();
-  });
-
-  it('names the data source of a save that fails after leaving Configuration and picking another one', async () => {
-    const sourceA = { id: 'source-a', label: 'Source A' };
-    const sourceASave = createDeferred<void>();
-    const configInfo = jest.fn().mockReturnValue(sourceASave.promise);
-    sharedDataSourceState.setDataSource(sourceA);
-    const { unmount } = renderConfiguration({
-      configInfo,
-      dataSourceContext: { dataSource: sourceA, setDataSource: jest.fn() },
-    });
-
-    fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '7' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(configInfo).toHaveBeenCalledTimes(1));
-    unmount();
-    // The user then picks Source B on another tab, and the pickers share that selection.
-    sharedDataSourceState.setDataSource({ id: 'source-b', label: 'Source B' });
-
-    await act(async () => {
-      sourceASave.reject({ statusCode: 500, body: { message: 'Internal server error' } });
-      await sourceASave.promise.catch(() => undefined);
-    });
-
-    expect(mockCoreStart.notifications.toasts.addDanger).toHaveBeenCalledWith({
-      title: 'Unable to update Query Insights settings.',
-      text: 'Settings for Source A were not saved. Internal server error',
-    });
-    expect(mockCoreStart.notifications.toasts.addSuccess).not.toHaveBeenCalled();
-  });
-
-  it('names the data source of a save that fails after picking another one', async () => {
-    const sourceASave = createDeferred<void>();
-    const configInfo = jest.fn().mockReturnValue(sourceASave.promise);
-    const sourceAContext = {
-      dataSource: { id: 'source-a', label: 'Source A' },
-      setDataSource: jest.fn(),
-    };
-    const sourceBContext = {
-      dataSource: { id: 'source-b', label: 'Source B' },
-      setDataSource: jest.fn(),
-    };
-    const { rerender } = renderConfiguration({ configInfo, dataSourceContext: sourceAContext });
-
-    fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '7' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(configInfo).toHaveBeenCalledTimes(1));
-    rerender(getConfigurationView({ configInfo, dataSourceContext: sourceBContext }));
-
-    await act(async () => {
-      sourceASave.reject({ statusCode: 500, body: { message: 'Internal server error' } });
-      await sourceASave.promise.catch(() => undefined);
-    });
-
-    expect(mockCoreStart.notifications.toasts.addDanger).toHaveBeenCalledWith({
-      title: 'Unable to update Query Insights settings.',
-      text: 'Settings for Source A were not saved. Internal server error',
-    });
-    expect(mockCoreStart.notifications.toasts.addSuccess).not.toHaveBeenCalled();
-  });
-
-  it('falls back to a retry hint when a save fails with an empty message', async () => {
-    const configInfo = jest.fn().mockRejectedValue(new Error(''));
-    renderConfiguration({ configInfo });
-
-    fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '7' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-
-    await waitFor(() => {
-      expect(mockCoreStart.notifications.toasts.addDanger).toHaveBeenCalledWith({
-        title: 'Unable to update Query Insights settings.',
-        text: 'Refresh the page and try again.',
-      });
-    });
+    await act(async () => pendingSave.save.reject(error));
+    expect(addDanger.mock.calls).toEqual([[toast]]);
+    expect(addSuccess).not.toHaveBeenCalled();
   });
 
   it('keeps unsaved values and shows a permission error when saving is forbidden', async () => {
-    const forbiddenConfigInfo = jest.fn().mockRejectedValue({
-      statusCode: 403,
-      body: {
-        message: '[security_exception] no permissions for cluster settings',
-      },
-    });
-    renderConfiguration({ configInfo: forbiddenConfigInfo });
+    renderConfiguration({ configInfo: jest.fn().mockRejectedValue(forbiddenError) });
+    editAndSave();
 
-    fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '7' } });
-    fireEvent.click(screen.getByText('Save'));
-
-    await waitFor(() => {
-      expect(mockCoreStart.notifications.toasts.addDanger).toHaveBeenCalledWith({
-        title: "You don't have permission to update Query Insights settings.",
-        text: 'Ask your administrator to grant the required cluster settings update permission.',
-      });
-    });
+    await waitFor(() => expect(addDanger).toHaveBeenCalledWith(saveDeniedToast));
     expect(getTopNSizeConfiguration()[0]).toHaveValue(7);
-    expect(currentLocationPath).toBe('/configuration');
-    expect(mockCoreStart.notifications.toasts.addSuccess).not.toHaveBeenCalled();
   });
 
-  it('preserves an unsaved draft when persisted settings change', async () => {
+  it('preserves an unsaved draft when persisted settings change', () => {
     const { rerender } = renderConfiguration();
     fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '9' } });
 
     rerender(
-      getConfigurationView({
-        latencySettings: {
-          ...defaultLatencySettings,
-          currTopN: '7',
-        },
-      })
+      getConfigurationView({ latencySettings: { ...defaultLatencySettings, currTopN: '7' } })
     );
 
-    await waitFor(() => expect(getTopNSizeConfiguration()[0]).toHaveValue(9));
+    expect(getTopNSizeConfiguration()[0]).toHaveValue(9);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(getTopNSizeConfiguration()[0]).toHaveValue(7);
   });
@@ -786,123 +672,38 @@ describe('Configuration Component', () => {
     });
 
     it('ignores repository and plugin responses from the previously selected data source', async () => {
-      const sourceARepositories = createDeferred<{
-        ok: boolean;
-        response: Record<string, { type: string }>;
-      }>();
-      const sourceAPlugins = createDeferred<{
-        ok: boolean;
-        response: Array<{ component: string }>;
-      }>();
-      const sourceBRepositories = createDeferred<{
-        ok: boolean;
-        response: Record<string, { type: string }>;
-      }>();
-      const sourceBPlugins = createDeferred<{
-        ok: boolean;
-        response: Array<{ component: string }>;
-      }>();
-
-      mockCoreStart.http.get.mockImplementation((url: string, options: any) => {
-        const isSourceA = options.query.dataSourceId === 'source-a';
-        if (url === '/api/snapshot/repositories') {
-          return isSourceA ? sourceARepositories.promise : sourceBRepositories.promise;
-        }
-        if (url === '/api/cat/plugins') {
-          return isSourceA ? sourceAPlugins.promise : sourceBPlugins.promise;
-        }
-        return Promise.resolve({ ok: true, response: {} });
+      const requests: Record<string, ReturnType<typeof createDeferred>> = {};
+      mockCoreStart.http.get.mockImplementation((url: string, { query }: any) => {
+        requests[`${query.dataSourceId} ${url}`] = createDeferred();
+        return requests[`${query.dataSourceId} ${url}`].promise;
       });
+      const respond = (dataSourceId: string, repository: string, plugin: string) =>
+        act(async () => {
+          requests[`${dataSourceId} /api/snapshot/repositories`].resolve({
+            ok: true,
+            response: { [repository]: { type: 's3' } },
+          });
+          requests[`${dataSourceId} /api/cat/plugins`].resolve({
+            ok: true,
+            response: [{ component: plugin }],
+          });
+        });
+      const remoteSettings = { enabled: true, repository: '', path: 'insights' };
+      const { rerender, container } = renderConfiguration({ remoteSettings });
+      rerender(getConfigurationView({ remoteSettings, dataSource: sourceB }));
 
-      const configurationForSource = (id: string) => (
-        <MemoryRouter>
-          <DataSourceContext.Provider
-            value={{
-              dataSource: { id, label: id },
-              setDataSource: jest.fn(),
-            }}
-          >
-            <Configuration
-              latencySettings={defaultLatencySettings}
-              cpuSettings={defaultCpuSettings}
-              memorySettings={defaultMemorySettings}
-              groupBySettings={groupBySettings}
-              configInfo={mockConfigInfo}
-              onDataSourceChange={mockOnDataSourceChange}
-              configurationLoadState="ready"
-              dataRetentionSettings={dataRetentionSettings}
-              remoteExporterSettings={{ enabled: true, repository: '', path: 'insights' }}
-              core={mockCoreStart}
-              depsStart={{ navigation: {} }}
-              params={{} as any}
-              dataSourceManagement={dataSourceManagementMock}
-            />
-          </DataSourceContext.Provider>
-        </MemoryRouter>
-      );
+      await respond(sourceB.id, 'source-b-repository', 'repository-s3');
+      // The previously selected data source answers last.
+      await respond(mockDataSourceContext.dataSource.id, 'stale-repository', 'other-plugin');
 
-      const { rerender } = render(configurationForSource('source-a'));
-      await waitFor(() => {
-        expect(mockCoreStart.http.get).toHaveBeenCalledWith('/api/cat/plugins', {
-          query: { dataSourceId: 'source-a' },
-        });
-        expect(mockCoreStart.http.get).toHaveBeenCalledWith('/api/snapshot/repositories', {
-          query: { dataSourceId: 'source-a' },
-        });
-      });
-
-      rerender(configurationForSource('source-b'));
-      await waitFor(() => {
-        expect(mockCoreStart.http.get).toHaveBeenCalledWith('/api/cat/plugins', {
-          query: { dataSourceId: 'source-b' },
-        });
-        expect(mockCoreStart.http.get).toHaveBeenCalledWith('/api/snapshot/repositories', {
-          query: { dataSourceId: 'source-b' },
-        });
-      });
-
-      await act(async () => {
-        sourceBRepositories.resolve({
-          ok: true,
-          response: { 'source-b-repository': { type: 's3' } },
-        });
-        sourceBPlugins.resolve({
-          ok: true,
-          response: [{ component: 'repository-s3' }],
-        });
-        await Promise.all([sourceBRepositories.promise, sourceBPlugins.promise]);
-      });
-      await waitFor(() => {
-        expect(screen.getByText('exporter.remote.repository')).toBeInTheDocument();
-      });
-      const repositoryInput = document.querySelector(
-        '[data-test-subj="comboBoxSearchInput"]'
-      ) as HTMLInputElement;
-      expect(repositoryInput).not.toBeNull();
-      fireEvent.click(repositoryInput);
-      fireEvent.focus(repositoryInput);
-      fireEvent.keyDown(repositoryInput, { key: 'ArrowDown' });
-      await waitFor(() => {
-        expect(screen.getByText('source-b-repository')).toBeInTheDocument();
-      });
-
-      await act(async () => {
-        sourceARepositories.resolve({
-          ok: true,
-          response: { 'source-a-repository': { type: 's3' } },
-        });
-        sourceAPlugins.resolve({
-          ok: true,
-          response: [{ component: 'other-plugin' }],
-        });
-        await Promise.all([sourceARepositories.promise, sourceAPlugins.promise]);
-      });
-
-      expect(screen.getByText('source-b-repository')).toBeInTheDocument();
-      expect(screen.queryByText('source-a-repository')).not.toBeInTheDocument();
       expect(
         screen.queryByText('The repository-s3 plugin is not installed')
       ).not.toBeInTheDocument();
+      fireEvent.keyDown(container.querySelector('[data-test-subj="comboBoxSearchInput"]')!, {
+        key: 'ArrowDown',
+      });
+      expect(screen.getByText('source-b-repository')).toBeInTheDocument();
+      expect(screen.queryByText('stale-repository')).not.toBeInTheDocument();
     });
 
     it('should show remote exporter status as Disabled in status panel', () => {

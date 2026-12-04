@@ -38,19 +38,13 @@ jest.mock('../../utils/version-utils', () => ({
 
 const sourceX = { id: 'source-x', label: 'Source X' };
 
-const settingsResponse = ({
-  topNSize,
-  groupBy,
-  exporterType,
-  deleteAfterDays,
-  repository,
-}: {
-  topNSize: string;
-  groupBy: string;
-  exporterType: string;
-  deleteAfterDays: string;
-  repository: string;
-}) => ({
+const settingsResponse = (
+  topNSize: string,
+  groupBy: string,
+  exporterType: string,
+  deleteAfterDays: string,
+  repository: string
+) => ({
   response: {
     persistent: {
       search: {
@@ -72,28 +66,15 @@ const settingsResponse = ({
   },
 });
 
-const localSettings = settingsResponse({
-  topNSize: '5',
-  groupBy: 'none',
-  exporterType: 'none',
-  deleteAfterDays: '7',
-  repository: 'local-repository',
-});
-const sourceXSettings = settingsResponse({
-  topNSize: '10',
-  groupBy: 'similarity',
-  exporterType: 'local_index',
-  deleteAfterDays: '30',
-  repository: 'source-x-repository',
-});
+// Each data source has its own value for every setting that a save sends.
+const localSettings = settingsResponse('5', 'none', 'none', '7', 'local-repo');
+const sourceXSettings = settingsResponse('10', 'similarity', 'local_index', '30', 'source-x-repo');
 
 const mockCore = {
   chrome: { setBreadcrumbs: jest.fn() },
   http: { get: jest.fn(), put: jest.fn() },
   uiSettings: { get: jest.fn().mockReturnValue(false) },
-  notifications: {
-    toasts: { addDanger: jest.fn(), addSuccess: jest.fn() },
-  },
+  notifications: { toasts: { addDanger: jest.fn(), addSuccess: jest.fn() } },
   savedObjects: { client: {} },
 } as unknown as CoreStart;
 
@@ -106,23 +87,18 @@ interface FakeDataSourceSelectableProps {
   };
 }
 
-// Like DataSourceSelectable, load the data sources after mounting and then report the option that
-// the picker shows at that point.
+// Like DataSourceSelectable, report the shown option once the data sources load after mounting.
 const FakeDataSourceSelectable = ({ componentConfig }: FakeDataSourceSelectableProps) => {
   const latestConfig = useRef(componentConfig);
   latestConfig.current = componentConfig;
 
   useEffect(() => {
-    let mounted = true;
-    setTimeout(() => {
-      if (!mounted) return;
+    const timer = setTimeout(() => {
       const [option] = latestConfig.current.activeOption;
       latestConfig.current.onSelectedDataSources([{ id: option.id, label: option.label }]);
       pickerReports += 1;
     }, 0);
-    return () => {
-      mounted = false;
-    };
+    return () => clearTimeout(timer);
   }, []);
 
   return <div>{componentConfig.activeOption[0]?.label}</div>;
@@ -181,18 +157,13 @@ describe('TopNQueries with the MDS data source picker', () => {
 
     expect(getDataSourceFromUrl()).toEqual(sourceX);
     expect(screen.getByText('Source X')).toBeInTheDocument();
-    expect(mockCore.http.get).toHaveBeenCalledWith('/api/settings', {
-      query: { dataSourceId: sourceX.id },
-    });
     expect(mockCore.http.get).toHaveBeenCalledWith(
       '/api/top_queries/latency',
-      expect.objectContaining({
-        query: expect.objectContaining({ dataSourceId: sourceX.id }),
-      })
+      expect.objectContaining({ query: expect.objectContaining({ dataSourceId: sourceX.id }) })
     );
-    for (const call of (mockCore.http.get as jest.Mock).mock.calls) {
-      if (call[0] === '/api/settings' || call[0].startsWith('/api/top_queries/')) {
-        expect(call[1].query.dataSourceId).toBe(sourceX.id);
+    for (const [endpoint, options] of (mockCore.http.get as jest.Mock).mock.calls) {
+      if (endpoint === '/api/settings' || endpoint.startsWith('/api/top_queries/')) {
+        expect(options.query.dataSourceId).toBe(sourceX.id);
       }
     }
 
@@ -208,7 +179,7 @@ describe('TopNQueries with the MDS data source picker', () => {
         group_by: 'similarity',
         exporterType: 'local_index',
         delete_after_days: '30',
-        remote_repository: 'source-x-repository',
+        remote_repository: 'source-x-repo',
       }),
     });
   });

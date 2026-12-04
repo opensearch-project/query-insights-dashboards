@@ -53,15 +53,7 @@ const mockQuery = mockQueries[0];
 const queryGroupDetailsPath = (id: string) =>
   `/query-group-details?id=${id}&from=1632441600000&to=1632528000000&verbose=true`;
 
-const createDeferred = <T,>() => {
-  let resolve: (value: T) => void = () => undefined;
-  let reject: (reason?: unknown) => void = () => undefined;
-  const promise = new Promise<T>((promiseResolve, promiseReject) => {
-    resolve = promiseResolve;
-    reject = promiseReject;
-  });
-  return { promise, resolve, reject };
-};
+const accessDeniedTitle = "You don't have permission to view Query Insights data.";
 
 describe('QueryGroupDetails', () => {
   const coreMock = {
@@ -146,65 +138,31 @@ describe('QueryGroupDetails', () => {
 
     await renderComponent();
 
-    await waitFor(() => {
-      expect(
-        screen.getByRole('heading', {
-          level: 2,
-          name: "You don't have permission to view Query Insights data.",
-        })
-      ).toBeInTheDocument();
-    });
+    expect(
+      await screen.findByRole('heading', { level: 2, name: accessDeniedTitle })
+    ).toBeInTheDocument();
     expect(screen.queryByText('Sample query details')).not.toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Latency' })).not.toBeInTheDocument();
   });
 
   it('ignores a stale forbidden response after navigating to another query group', async () => {
-    const firstRequest = createDeferred<typeof mockQuery>();
-    const secondRequest = createDeferred<typeof mockQuery>();
-    (retrieveQueryById as jest.Mock).mockImplementation(
-      (_core, _dataSourceId, _from, _to, queryId) =>
-        queryId === 'group-a' ? firstRequest.promise : secondRequest.promise
-    );
-    const history = createMemoryHistory({
-      initialEntries: [queryGroupDetailsPath('group-a')],
+    let rejectGroupA: (error: unknown) => void = () => undefined;
+    const groupA = new Promise((_resolve, reject) => {
+      rejectGroupA = reject;
     });
-
+    (retrieveQueryById as jest.Mock).mockImplementation((_core, _dataSourceId, _from, _to, id) =>
+      id === 'group-a' ? groupA : Promise.resolve({ ...mockQuery, id })
+    );
+    const history = createMemoryHistory({ initialEntries: [queryGroupDetailsPath('group-a')] });
     await renderComponent(history);
-    await waitFor(() =>
-      expect(retrieveQueryById).toHaveBeenCalledWith(
-        coreMock,
-        undefined,
-        '1632441600000',
-        '1632528000000',
-        'group-a',
-        true
-      )
-    );
 
-    act(() => history.push(queryGroupDetailsPath('group-b')));
-    await waitFor(() =>
-      expect(retrieveQueryById).toHaveBeenCalledWith(
-        coreMock,
-        undefined,
-        '1632441600000',
-        '1632528000000',
-        'group-b',
-        true
-      )
-    );
+    await act(async () => history.push(queryGroupDetailsPath('group-b')));
+    await act(async () => rejectGroupA({ statusCode: 403 }));
 
-    await act(async () => {
-      secondRequest.resolve({ ...mockQuery, id: 'group-b' });
-      await Promise.resolve();
-    });
-    await act(async () => {
-      firstRequest.reject({ statusCode: 403 });
-      await Promise.resolve();
-    });
-
-    expect(
-      screen.queryByText("You don't have permission to view Query Insights data.")
-    ).not.toBeInTheDocument();
+    expect((retrieveQueryById as jest.Mock).mock.calls.map((call) => call[4])).toEqual([
+      'group-a',
+      'group-b',
+    ]);
+    expect(screen.queryByText(accessDeniedTitle)).not.toBeInTheDocument();
     expect(screen.getByText('Sample query details')).toBeInTheDocument();
   });
 

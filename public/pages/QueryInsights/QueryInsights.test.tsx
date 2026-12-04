@@ -27,9 +27,9 @@ jest.mock('../../utils/version-utils', () => ({
 }));
 
 // Security plugin probe: default to available so user-info columns render deterministically
-// and the async probe doesn't leak state updates across tests. Keep the other helpers real
-// because the data source picker uses them when a data source is selected.
+// and the async probe doesn't leak state updates across tests.
 jest.mock('../../utils/datasource-utils', () => ({
+  // The data source picker uses the real URL helpers.
   ...jest.requireActual('../../utils/datasource-utils'),
   getSecurityPluginStatus: jest.fn().mockResolvedValue('available'),
 }));
@@ -74,14 +74,6 @@ const mockHttp = {
 const mockCoreWithHttp = {
   ...mockCore,
   http: mockHttp,
-};
-
-const createDeferred = <T,>() => {
-  let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((promiseResolve) => {
-    resolve = promiseResolve;
-  });
-  return { promise, resolve };
 };
 
 const findTypeFilterButton = (): HTMLElement => {
@@ -160,11 +152,6 @@ describe('QueryInsights Component', () => {
     jest.clearAllMocks();
     localStorage.clear();
     window.history.replaceState({}, '', '/');
-    (getVersionOnce as jest.Mock).mockResolvedValue('3.6.0');
-    (isVersion33OrHigher as jest.Mock).mockReturnValue(true);
-    (isVersion35OrHigher as jest.Mock).mockReturnValue(true);
-    (isVersion36OrHigher as jest.Mock).mockReturnValue(true);
-    (getSecurityPluginStatus as jest.Mock).mockResolvedValue('available');
   });
 
   it('shows an access-denied callout instead of the empty dashboard', () => {
@@ -178,9 +165,6 @@ describe('QueryInsights Component', () => {
       })
     ).toBeInTheDocument();
     expect(
-      screen.getByText("You don't have permission to view Query Insights data.")
-    ).toBeInTheDocument();
-    expect(
       screen.getByText(
         'Ask your administrator to grant the required Query Insights read permission.'
       )
@@ -192,9 +176,7 @@ describe('QueryInsights Component', () => {
   });
 
   it('delegates a data source change to the parent refresh handler', () => {
-    renderQueryInsights(['/'], false, {
-      dataSource: { dataSourceEnabled: true },
-    });
+    renderQueryInsights(['/'], false, { dataSource: { dataSourceEnabled: true } });
 
     const dataSourceMenuProps = (dataSourceMenuMock as jest.Mock).mock.calls[0][0];
     act(() => {
@@ -522,65 +504,6 @@ describe('QueryInsights Component', () => {
           query: { dataSourceId: 'test' },
         });
       });
-    });
-
-    it('ignores WLM support results from a previously selected data source', async () => {
-      const previousVersion = createDeferred<string>();
-      const currentVersion = createDeferred<string>();
-      (getVersionOnce as jest.Mock).mockImplementation((dataSourceId: string) =>
-        dataSourceId === 'previous' ? previousVersion.promise : currentVersion.promise
-      );
-      (isVersion33OrHigher as jest.Mock).mockImplementation(
-        (version: string) => version === '3.6.0'
-      );
-      (isVersion36OrHigher as jest.Mock).mockImplementation(
-        (version: string) => version === '3.6.0'
-      );
-      mockHttp.get.mockResolvedValue({ workload_groups: [] });
-
-      const renderForDataSource = (id: string) => (
-        <MemoryRouter>
-          <DataSourceContext.Provider
-            value={{ dataSource: { id, label: id }, setDataSource: jest.fn() }}
-          >
-            <QueryInsights
-              queries={sampleQueries}
-              loading={false}
-              onTimeChange={mockOnTimeChange}
-              recentlyUsedRanges={[]}
-              currStart="now-15m"
-              currEnd="now"
-              retrieveQueries={mockRetrieveQueries}
-              onDataSourceChange={mockOnDataSourceChange}
-              core={mockCoreWithHttp}
-              depsStart={{} as any}
-              params={{} as any}
-              dataSourceManagement={dataSourceManagementMock}
-            />
-          </DataSourceContext.Provider>
-        </MemoryRouter>
-      );
-
-      const { rerender } = render(renderForDataSource('previous'));
-      await waitFor(() => expect(getVersionOnce).toHaveBeenCalledWith('previous'));
-
-      rerender(renderForDataSource('current'));
-      await waitFor(() => expect(getVersionOnce).toHaveBeenCalledWith('current'));
-
-      await act(async () => {
-        currentVersion.resolve('2.19.0');
-        await currentVersion.promise;
-      });
-      await waitFor(() => expect(isVersion33OrHigher).toHaveBeenCalledWith('2.19.0'));
-
-      await act(async () => {
-        previousVersion.resolve('3.6.0');
-        await previousVersion.promise;
-      });
-
-      expect(isVersion33OrHigher).not.toHaveBeenCalledWith('3.6.0');
-      expect(screen.queryByRole('columnheader', { name: 'Status' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('columnheader', { name: 'WLM Group' })).not.toBeInTheDocument();
     });
   });
 

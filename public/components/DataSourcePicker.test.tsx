@@ -3,13 +3,46 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect } from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import { DataSourceSelectableConfig } from 'src/plugins/data_source_management/public';
-import { DataSourceMenu, DataSourceMenuProps } from './DataSourcePicker';
+import React from 'react';
+import { render } from '@testing-library/react';
+import {
+  DataSourceOption,
+  DataSourceSelectableConfig,
+} from 'src/plugins/data_source_management/public';
+import { DataSourceMenu } from './DataSourcePicker';
 import { getDataSourceFromUrl } from '../utils/datasource-utils';
 
-const setUrlDataSource = (dataSource?: { id: string; label: string }) => {
+const sourceA = { id: 'source-a', label: 'Source A' };
+const sourceB = { id: 'source-b', label: 'Source B' };
+const setDataSource = jest.fn();
+let componentConfig: DataSourceSelectableConfig;
+const getDataSourceMenu = jest.fn(() => {
+  const MockDataSourceMenu = (props: { componentConfig: DataSourceSelectableConfig }) => {
+    componentConfig = props.componentConfig;
+    return null;
+  };
+  return MockDataSourceMenu;
+});
+
+const menuProps = {
+  dataSourceManagement: { ui: { getDataSourceMenu } },
+  depsStart: { dataSource: { dataSourceEnabled: true } },
+  coreStart: { savedObjects: { client: {} }, notifications: {} },
+  params: { setHeaderActionMenu: undefined },
+  setDataSource,
+  selectedDataSource: sourceA,
+  onManageDataSource: jest.fn(),
+  dataSourcePickerReadOnly: false,
+} as any;
+const dataSourceMenu = (onSelectedDataSource: () => void) => (
+  <DataSourceMenu {...menuProps} onSelectedDataSource={onSelectedDataSource} />
+);
+
+// Like DataSourceSelectable, which reports its active option once the data sources load.
+const reportSelection = (dataSource: DataSourceOption) =>
+  componentConfig.onSelectedDataSources([dataSource]);
+
+const setUrlDataSource = (dataSource?: DataSourceOption) => {
   window.history.replaceState(
     {},
     '',
@@ -23,114 +56,31 @@ describe('DataSourceMenu', () => {
   });
 
   it('ignores picker initialization and does not remount when the callback changes', () => {
-    const selectedDataSource = { id: 'source-a', label: 'Source A' };
-    const nextDataSource = { id: 'source-b', label: 'Source B' };
+    setUrlDataSource(sourceA);
     const firstSelectionCallback = jest.fn();
     const latestSelectionCallback = jest.fn();
-    const setDataSource = jest.fn();
-    setUrlDataSource(selectedDataSource);
-
-    const getDataSourceMenu = jest.fn(() => {
-      const MockDataSourceMenu = ({ componentConfig }: any) => {
-        useEffect(() => {
-          componentConfig.onSelectedDataSources([selectedDataSource]);
-          // The real selectable menu reports its active option when it mounts.
-          // eslint-disable-next-line react-hooks/exhaustive-deps
-        }, []);
-
-        return (
-          <button
-            type="button"
-            onClick={() => componentConfig.onSelectedDataSources([nextDataSource])}
-          >
-            Select source
-          </button>
-        );
-      };
-
-      return MockDataSourceMenu;
-    });
-
-    const commonProps = {
-      dataSourceManagement: { ui: { getDataSourceMenu } } as any,
-      depsStart: { dataSource: { dataSourceEnabled: true } } as any,
-      coreStart: {
-        savedObjects: { client: {} },
-        notifications: {},
-      } as any,
-      params: { setHeaderActionMenu: undefined } as any,
-      setDataSource,
-      selectedDataSource,
-      onManageDataSource: jest.fn(),
-      dataSourcePickerReadOnly: false,
-    };
-
-    const { rerender } = render(
-      <DataSourceMenu {...commonProps} onSelectedDataSource={firstSelectionCallback} />
-    );
-
-    expect(getDataSourceMenu).toHaveBeenCalledTimes(1);
+    const { rerender } = render(dataSourceMenu(firstSelectionCallback));
+    reportSelection(sourceA);
     expect(firstSelectionCallback).not.toHaveBeenCalled();
 
-    rerender(<DataSourceMenu {...commonProps} onSelectedDataSource={latestSelectionCallback} />);
+    rerender(dataSourceMenu(latestSelectionCallback));
+    reportSelection(sourceB);
 
     expect(getDataSourceMenu).toHaveBeenCalledTimes(1);
-    expect(latestSelectionCallback).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Select source' }));
-
     expect(latestSelectionCallback).toHaveBeenCalledTimes(1);
-    expect(setDataSource).toHaveBeenLastCalledWith(nextDataSource);
+    expect(setDataSource).toHaveBeenLastCalledWith(sourceB);
   });
 
-  it('reloads when the picker reports the selected data source while the URL names another', async () => {
-    const selectedDataSource = { id: 'source-x', label: 'Source X' };
+  it('reloads when the picker reports the selected data source while the URL names another', () => {
     const onSelectedDataSource = jest.fn();
-    const setDataSource = jest.fn();
-    let reportSelection: () => void = () => undefined;
+    render(dataSourceMenu(onSelectedDataSource));
 
-    // Like DataSourceSelectable, report the active option after the data sources load.
-    const MockDataSourceMenu = ({
-      componentConfig,
-    }: {
-      componentConfig: DataSourceSelectableConfig;
-    }) => {
-      reportSelection = () => componentConfig.onSelectedDataSources(componentConfig.activeOption!);
-      return null;
-    };
-    const menuProps = {
-      dataSourceManagement: { ui: { getDataSourceMenu: () => MockDataSourceMenu } },
-      depsStart: { dataSource: { dataSourceEnabled: true } },
-      coreStart: { savedObjects: { client: {} }, notifications: {} },
-      params: { setHeaderActionMenu: undefined },
-    } as unknown as Pick<
-      DataSourceMenuProps,
-      'dataSourceManagement' | 'depsStart' | 'coreStart' | 'params'
-    >;
-
-    render(
-      <DataSourceMenu
-        {...menuProps}
-        setDataSource={setDataSource}
-        selectedDataSource={selectedDataSource}
-        onManageDataSource={jest.fn()}
-        onSelectedDataSource={onSelectedDataSource}
-        dataSourcePickerReadOnly={false}
-      />
-    );
-
-    await act(async () => {
-      reportSelection();
-    });
-
-    expect(getDataSourceFromUrl()).toEqual(selectedDataSource);
-    expect(setDataSource).toHaveBeenCalledWith(selectedDataSource);
+    reportSelection(sourceA);
+    expect(getDataSourceFromUrl()).toEqual(sourceA);
+    expect(setDataSource).toHaveBeenCalledWith(sourceA);
     expect(onSelectedDataSource).toHaveBeenCalledTimes(1);
 
-    await act(async () => {
-      reportSelection();
-    });
-
+    reportSelection(sourceA);
     expect(onSelectedDataSource).toHaveBeenCalledTimes(1);
   });
 });

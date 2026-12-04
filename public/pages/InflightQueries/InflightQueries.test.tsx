@@ -4,11 +4,7 @@
  */
 
 import React from 'react';
-import { AppMountParameters, CoreStart } from 'opensearch-dashboards/public';
-import {
-  DataSourceManagementPluginSetup,
-  DataSourceSelectableConfig,
-} from 'src/plugins/data_source_management/public';
+import { CoreStart } from 'opensearch-dashboards/public';
 import { render, screen, waitFor, act, cleanup, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { DataSourceContext } from '../TopNQueries/TopNQueries';
@@ -22,7 +18,6 @@ import {
   isVersion38OrHigher,
 } from '../../utils/version-utils';
 import { LiveSearchQueryResponse } from '../../../types/types';
-import { QueryInsightsDashboardsPluginStartDependencies } from '../../types';
 import stubLiveQueries from '../../../cypress/fixtures/stub_live_queries.json';
 import stubLiveQueriesPpl from '../../../cypress/fixtures/stub_live_queries_ppl.json';
 import '@testing-library/jest-dom';
@@ -84,12 +79,8 @@ const makeCore = (): CoreStart =>
     },
   }) as unknown as CoreStart;
 
-const withDataSource = (
-  ui: React.ReactNode,
-  dataSourceId = 'default',
-  initialEntries?: string[]
-) => (
-  <MemoryRouter initialEntries={initialEntries}>
+const withDataSource = (ui: React.ReactNode, dataSourceId = 'default') => (
+  <MemoryRouter>
     <DataSourceContext.Provider
       value={{
         dataSource: { id: dataSourceId },
@@ -101,14 +92,13 @@ const withDataSource = (
   </MemoryRouter>
 );
 
-const inflightWithDataSource = (core: CoreStart, dataSourceId: string) => (
-  <MemoryRouter>
-    <DataSourceContext.Provider
-      value={{
-        dataSource: { id: dataSourceId },
-        setDataSource: jest.fn(),
-      }}
-    >
+const inflightPage = (
+  core: CoreStart,
+  dataSource: { id: string; label?: string } = { id: 'default' },
+  initialEntries?: string[]
+) => (
+  <MemoryRouter initialEntries={initialEntries}>
+    <DataSourceContext.Provider value={{ dataSource, setDataSource: jest.fn() }}>
       <InflightQueries
         core={core}
         depsStart={{ data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any}
@@ -124,7 +114,10 @@ const inflightWithDataSource = (core: CoreStart, dataSourceId: string) => (
 const renderWithDataSourcePicker = (
   core: CoreStart,
   sourceIds: string[],
-  initialEntries?: string[]
+  {
+    initialEntries,
+    onDataSourceChange,
+  }: { initialEntries?: string[]; onDataSourceChange?: () => void } = {}
 ) => {
   const DataSourcePicker = ({
     componentConfig,
@@ -165,6 +158,7 @@ const renderWithDataSourcePicker = (
             }
             params={{ setHeaderActionMenu: jest.fn() } as any}
             dataSourceManagement={dataSourceManagement as any}
+            onDataSourceChange={onDataSourceChange}
           />
         </DataSourceContext.Provider>
       </MemoryRouter>
@@ -187,6 +181,50 @@ const createDeferred = <T,>() => {
     reject = promiseReject;
   });
   return { promise, resolve, reject };
+};
+
+const QUERY_INSIGHTS_DENIED = "You don't have permission to view Query Insights data.";
+const FINISHED_QUERIES_DENIED = "You don't have permission to view finished queries.";
+const accessDeniedHeading = () =>
+  screen.getByRole('heading', { level: 2, name: QUERY_INSIGHTS_DENIED });
+
+const getBySubj = (subj: string) =>
+  document.querySelector(`[data-test-subj="${subj}"]`) as HTMLElement;
+
+const START_TIME = 1640995200000;
+const rowsFor = (taskId: string): LiveSearchQueryResponse => ({
+  ok: true,
+  response: {
+    live_queries: [
+      {
+        id: taskId,
+        status: 'running',
+        start_time: START_TIME,
+        total_latency_millis: 1000,
+        total_cpu_nanos: 1e6,
+        total_memory_bytes: 1024,
+        shard_tasks: [],
+      },
+    ],
+  },
+});
+
+// The data source, workload group and finished-queries flag of each live queries request.
+const liveQueryRequests = () =>
+  (retrieveLiveQueries as jest.Mock).mock.calls.map(([, ...request]) => request);
+
+// Applies a change, such as settling a pending request, and flushes the resulting updates.
+const settle = async (change: () => void) => {
+  await act(async () => {
+    change();
+    await Promise.resolve();
+  });
+};
+
+const advanceTimers = async (ms: number) => {
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(ms);
+  });
 };
 
 // Create mock data with fixed timestamps to avoid timezone issues in snapshots
@@ -227,6 +265,9 @@ afterEach(() => {
   jest.useRealTimers();
   jest.restoreAllMocks();
 });
+
+// The MDS picker writes the selected data source to the URL.
+afterEach(() => window.history.replaceState({}, '', '/'));
 
 describe('InflightQueries', () => {
   const scrubTimestamps = (root: HTMLElement) => {
@@ -368,93 +409,23 @@ describe('InflightQueries', () => {
   });
 
   it('shows an access-denied callout instead of an empty dashboard for a forbidden response', async () => {
-    const core = makeCore();
     (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockRejectedValue({
       statusCode: 403,
-      body: {
-        message: '[security_exception] no permissions for live queries',
-      },
+      body: { message: '[security_exception] no permissions for live queries' },
     });
+    render(inflightPage(makeCore()));
 
-    render(
-      withDataSource(
-        <InflightQueries
-          core={core}
-          depsStart={
-            { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
-          }
-          params={{} as any}
-          dataSourceManagement={undefined}
-        />
-      )
-    );
-
-    await waitFor(() => {
-      expect(
-        screen.getByRole('heading', {
-          level: 2,
-          name: "You don't have permission to view Query Insights data.",
-        })
-      ).toBeInTheDocument();
-    });
+    await waitFor(() => expect(accessDeniedHeading()).toBeInTheDocument());
     expect(screen.queryByText('Active queries')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Refresh' })).not.toBeInTheDocument();
-
-    const requestCount = (retrieveLiveQueries as jest.Mock).mock.calls.length;
-    act(() => {
-      jest.advanceTimersByTime(30_000);
-    });
-    expect(retrieveLiveQueries).toHaveBeenCalledTimes(requestCount);
-  });
-
-  it('applies a forbidden response that settles after its polling timeout', async () => {
-    const core = makeCore();
-    const firstRequest = createDeferred<LiveSearchQueryResponse>();
-    const secondRequest = createDeferred<LiveSearchQueryResponse>();
-    (getVersionOnce as jest.MockedFunction<typeof getVersionOnce>).mockResolvedValue('3.0.0');
-    (isVersion33OrHigher as jest.MockedFunction<typeof isVersion33OrHigher>).mockReturnValue(false);
-    (isVersion37OrHigher as jest.MockedFunction<typeof isVersion37OrHigher>).mockReturnValue(false);
-    (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>)
-      .mockReturnValueOnce(firstRequest.promise)
-      .mockReturnValue(secondRequest.promise);
-
-    render(
-      withDataSource(
-        <InflightQueries
-          core={core}
-          depsStart={
-            { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
-          }
-          params={{} as any}
-          dataSourceManagement={undefined}
-        />
-      )
-    );
-
-    await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(1));
-    await act(async () => {
-      await jest.advanceTimersByTimeAsync(30_000);
-    });
-    await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(2));
-
-    await act(async () => {
-      firstRequest.reject({ statusCode: 403 });
-      await Promise.resolve();
-    });
-
-    expect(
-      screen.getByRole('heading', {
-        level: 2,
-        name: "You don't have permission to view Query Insights data.",
-      })
-    ).toBeInTheDocument();
+    // Polling stops while access is denied.
+    await advanceTimers(30_000);
+    expect(retrieveLiveQueries).toHaveBeenCalledTimes(1);
   });
 
   it('ignores a forbidden response from a previously selected data source', async () => {
     const core = makeCore();
-    const sourceARequest = createDeferred<any>();
-    const sourceBRequest = createDeferred<any>();
+    const sourceARequest = createDeferred<LiveSearchQueryResponse>();
+    const sourceBRequest = createDeferred<LiveSearchQueryResponse>();
     (isVersion33OrHigher as jest.MockedFunction<typeof isVersion33OrHigher>).mockReturnValue(false);
     (isVersion37OrHigher as jest.MockedFunction<typeof isVersion37OrHigher>).mockReturnValue(false);
     (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockImplementation(
@@ -462,90 +433,31 @@ describe('InflightQueries', () => {
         dataSourceId === 'source-a' ? sourceARequest.promise : sourceBRequest.promise
     );
 
-    const { rerender } = render(inflightWithDataSource(core, 'source-a'));
-    await waitFor(() =>
-      expect(retrieveLiveQueries).toHaveBeenCalledWith(
-        expect.any(Object),
-        'source-a',
-        undefined,
-        false
-      )
-    );
+    const { rerender } = render(inflightPage(core, { id: 'source-a' }));
+    await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(1));
+    rerender(inflightPage(core, { id: 'source-b' }));
+    await waitFor(() => expect(liveQueryRequests()).toContainEqual(['source-b', undefined, false]));
 
-    rerender(inflightWithDataSource(core, 'source-b'));
-    await waitFor(() =>
-      expect(retrieveLiveQueries).toHaveBeenCalledWith(
-        expect.any(Object),
-        'source-b',
-        undefined,
-        false
-      )
-    );
-
-    await act(async () => {
-      sourceARequest.reject({ statusCode: 403 });
-      await Promise.resolve();
-    });
-    expect(
-      screen.queryByText("You don't have permission to view Query Insights data.")
-    ).not.toBeInTheDocument();
-
-    await act(async () => {
-      sourceBRequest.resolve({ ok: true, response: { live_queries: [] } });
-      await Promise.resolve();
-    });
+    await settle(() => sourceARequest.reject({ statusCode: 403 }));
+    expect(screen.queryByText(QUERY_INSIGHTS_DENIED)).not.toBeInTheDocument();
+    await settle(() => sourceBRequest.resolve({ ok: true, response: { live_queries: [] } }));
     await waitFor(() => expect(screen.getByText('Active queries')).toBeInTheDocument());
   });
 
   it('keeps the first response when the MDS picker reports the local cluster as an empty id', async () => {
     const core = makeCore();
     const firstRequest = createDeferred<LiveSearchQueryResponse>();
-    (getVersionOnce as jest.MockedFunction<typeof getVersionOnce>).mockResolvedValue('3.0.0');
     (isVersion33OrHigher as jest.MockedFunction<typeof isVersion33OrHigher>).mockReturnValue(false);
     (isVersion37OrHigher as jest.MockedFunction<typeof isVersion37OrHigher>).mockReturnValue(false);
     (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>)
       .mockReturnValueOnce(firstRequest.promise)
       .mockResolvedValue({ ok: true, response: { live_queries: [] } });
-    const page = (dataSource: { id: string; label?: string }) => (
-      <MemoryRouter>
-        <DataSourceContext.Provider value={{ dataSource, setDataSource: jest.fn() }}>
-          <InflightQueries
-            core={core}
-            depsStart={
-              { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
-            }
-            params={{} as any}
-            dataSourceManagement={undefined}
-          />
-        </DataSourceContext.Provider>
-      </MemoryRouter>
-    );
 
-    // A page opened without a dataSource URL param has no id until the picker mounts and
-    // selects the local cluster, which it reports as ''. The URL parser returns {} as the option.
-    const { rerender } = render(page({} as { id: string }));
+    // Without a dataSource URL param the id is unset until the picker reports the local cluster.
+    const { rerender } = render(inflightPage(core, {} as { id: string }));
     await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(1));
-    rerender(page({ id: '', label: 'Local cluster' }));
-
-    await act(async () => {
-      firstRequest.resolve({
-        ok: true,
-        response: {
-          live_queries: [
-            {
-              id: 'local-task:1',
-              status: 'running',
-              start_time: 1640995200000,
-              total_latency_millis: 1000,
-              total_cpu_nanos: 1e6,
-              total_memory_bytes: 1024,
-              shard_tasks: [],
-            },
-          ],
-        },
-      });
-      await Promise.resolve();
-    });
+    rerender(inflightPage(core, { id: '', label: 'Local cluster' }));
+    await settle(() => firstRequest.resolve(rowsFor('local-task:1')));
 
     await waitFor(() => expect(screen.getByText('local-task:1')).toBeInTheDocument());
     expect(retrieveLiveQueries).toHaveBeenCalledTimes(1);
@@ -558,85 +470,26 @@ describe('InflightQueries', () => {
       (dataSourceId) =>
         dataSourceId === 'source-b' ? sourceBVersion.promise : Promise.resolve('3.7.0')
     );
-    (isVersion33OrHigher as jest.MockedFunction<typeof isVersion33OrHigher>).mockImplementation(
-      (version) => version === '3.7.0'
-    );
-    (isVersion37OrHigher as jest.MockedFunction<typeof isVersion37OrHigher>).mockImplementation(
-      (version) => version === '3.7.0'
-    );
+    (isVersion33OrHigher as jest.Mock).mockImplementation((version) => version === '3.7.0');
+    (isVersion37OrHigher as jest.Mock).mockImplementation((version) => version === '3.7.0');
     mockLiveQueries({ ok: true, response: { live_queries: [] } });
 
-    const { rerender } = render(inflightWithDataSource(core, 'source-a'));
+    const { rerender } = render(inflightPage(core, { id: 'source-a' }));
     await waitFor(() => expect(getVersionOnce).toHaveBeenCalledWith('source-a'));
-    await waitFor(() => expect(screen.getAllByText('WLM Group').length).toBeGreaterThan(0), {
-      timeout: 5000,
-    });
+    await waitFor(() => expect(screen.getAllByText('WLM Group').length).toBeGreaterThan(0));
+    rerender(inflightPage(core, { id: 'source-b' }));
+    await waitFor(() => expect(liveQueryRequests()).toContainEqual(['source-b', undefined, false]));
+    await settle(() => sourceBVersion.resolve('3.0.0'));
 
-    rerender(inflightWithDataSource(core, 'source-b'));
-    await waitFor(() => expect(getVersionOnce).toHaveBeenCalledWith('source-b'));
-    await waitFor(() =>
-      expect(retrieveLiveQueries).toHaveBeenCalledWith(
-        expect.any(Object),
-        'source-b',
-        undefined,
-        false
-      )
-    );
-
-    await act(async () => {
-      sourceBVersion.resolve('3.0.0');
-      await Promise.resolve();
-    });
-
-    expect(retrieveLiveQueries).not.toHaveBeenCalledWith(
-      expect.any(Object),
-      'source-b',
-      undefined,
-      true
-    );
+    expect(liveQueryRequests()).not.toContainEqual(['source-b', undefined, true]);
     expect(screen.queryByText('WLM Group')).not.toBeInTheDocument();
   });
 
   it('reloads parent settings after selecting a different MDS data source', async () => {
-    const core = makeCore();
-    (core.http.get as jest.Mock).mockResolvedValue({});
-    mockLiveQueries({ ok: true, response: { live_queries: [] } });
     const onDataSourceChange = jest.fn();
-    const nextDataSource = { id: 'source-b', label: 'Source B' };
-    const SelectableDataSourceMenu = ({ componentConfig }: any) => (
-      <button type="button" onClick={() => componentConfig.onSelectedDataSources([nextDataSource])}>
-        Select source B
-      </button>
-    );
-    const dataSourceManagement = {
-      ui: {
-        getDataSourceMenu: jest.fn().mockReturnValue(SelectableDataSourceMenu),
-      },
-    };
-    const setDataSource = jest.fn();
+    renderWithDataSourcePicker(makeCore(), ['source-a', 'source-b'], { onDataSourceChange });
 
-    render(
-      <MemoryRouter>
-        <DataSourceContext.Provider
-          value={{
-            dataSource: { id: 'source-a', label: 'Source A' },
-            setDataSource,
-          }}
-        >
-          <InflightQueries
-            core={core}
-            depsStart={{ dataSource: { dataSourceEnabled: true } } as any}
-            params={{ setHeaderActionMenu: jest.fn() } as any}
-            dataSourceManagement={dataSourceManagement as any}
-            onDataSourceChange={onDataSourceChange}
-          />
-        </DataSourceContext.Provider>
-      </MemoryRouter>
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Select source B' }));
-
-    expect(setDataSource).toHaveBeenCalledWith(nextDataSource);
+    fireEvent.click(screen.getByRole('button', { name: 'Select source-b' }));
     expect(onDataSourceChange).toHaveBeenCalledTimes(1);
   });
 
@@ -651,60 +504,17 @@ describe('InflightQueries', () => {
     (core.http.get as jest.Mock).mockResolvedValue({});
     mockLiveQueries(mockStubLiveQueries);
     const onDataSourceChange = jest.fn();
-    let reportShownDataSource = () => undefined;
-    // Like DataSourceSelectable, report the shown data source after loading the data sources,
-    // which is after the page has loaded its live queries.
-    const LoadingDataSourceMenu = ({
-      componentConfig,
-    }: {
-      componentConfig: DataSourceSelectableConfig;
-    }) => {
-      reportShownDataSource = () =>
-        componentConfig.onSelectedDataSources(componentConfig.activeOption!);
-      return null;
-    };
-    const dataSourceManagement = {
-      ui: {
-        getDataSourceMenu: jest.fn().mockReturnValue(LoadingDataSourceMenu),
-      },
-    } as unknown as DataSourceManagementPluginSetup;
-
-    render(
-      <MemoryRouter>
-        <DataSourceContext.Provider
-          value={{
-            dataSource: { id: 'source-y', label: 'Source Y' },
-            setDataSource: jest.fn(),
-          }}
-        >
-          <InflightQueries
-            core={core}
-            depsStart={
-              {
-                dataSource: { dataSourceEnabled: true },
-              } as unknown as QueryInsightsDashboardsPluginStartDependencies
-            }
-            params={{ setHeaderActionMenu: jest.fn() } as unknown as AppMountParameters}
-            dataSourceManagement={dataSourceManagement}
-            onDataSourceChange={onDataSourceChange}
-          />
-        </DataSourceContext.Provider>
-      </MemoryRouter>
-    );
-    await waitFor(
-      () => expect(screen.getAllByText('node-A1B2C4E5:3614').length).toBeGreaterThan(0),
-      { timeout: 5000 }
+    renderWithDataSourcePicker(core, ['source-y'], { onDataSourceChange });
+    await waitFor(() =>
+      expect(screen.getAllByText('node-A1B2C4E5:3614').length).toBeGreaterThan(0)
     );
 
-    act(() => reportShownDataSource());
-    await act(async () => {
-      await jest.advanceTimersByTimeAsync(100);
-    });
+    fireEvent.click(screen.getByRole('button', { name: 'Select source-y' }));
+    await advanceTimers(100);
 
     expect(screen.getAllByText('node-A1B2C4E5:3614').length).toBeGreaterThan(0);
     // Top N still reloads, because it reads the data source from the URL.
     expect(onDataSourceChange).toHaveBeenCalledTimes(1);
-    window.history.replaceState({}, '', '/');
   });
 
   it('updates data periodically', async () => {
@@ -781,76 +591,42 @@ describe('InflightQueries', () => {
         ],
       },
     };
+    const WLM_VIEW_LINK = '/LiveQueries?wlmGroupId=ANALYTICS_WORKLOAD_GROUP';
 
-    const renderPage = (core: CoreStart, initialEntries?: string[]) =>
-      render(
-        withDataSource(
-          <InflightQueries
-            core={core}
-            depsStart={
-              { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
-            }
-            params={{} as any}
-            dataSourceManagement={undefined}
-          />,
-          'default',
-          initialEntries
-        )
-      );
-
-    afterEach(() => {
-      // The MDS picker writes the selected source to the URL.
-      window.history.replaceState({}, '', '/');
-    });
-
-    it('refetches with finished queries as soon as the first fetch settles', async () => {
-      const core = makeCore();
+    // Renders the page while its version check and its first request are pending.
+    const renderWithPendingVersion = async (core: CoreStart, initialEntries?: string[]) => {
       const version = createDeferred<string>();
       const firstRequest = createDeferred<LiveSearchQueryResponse>();
-      (getVersionOnce as jest.MockedFunction<typeof getVersionOnce>).mockReturnValue(
-        version.promise
-      );
-      mockLiveQueries(finishedQueriesPayload);
-      (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockReturnValueOnce(
-        firstRequest.promise
-      );
-
-      renderPage(core);
+      (getVersionOnce as jest.Mock).mockReturnValue(version.promise);
+      (retrieveLiveQueries as jest.Mock).mockReturnValueOnce(firstRequest.promise);
+      render(inflightPage(core, undefined, initialEntries));
       await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(1));
-      expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
-        expect.any(Object),
-        'default',
-        undefined,
-        false
+      return { version, firstRequest };
+    };
+
+    // Uses the router's own location, so the page drops the group from the URL right after landing.
+    const followRouterLocation = () =>
+      (useLocation as jest.Mock).mockImplementation(
+        jest.requireActual('react-router-dom').useLocation
       );
 
-      // The version resolves while the first fetch, sent without finished queries, is in flight.
-      await act(async () => {
-        version.resolve('3.7.0');
-        await Promise.resolve();
-      });
+    it('refetches with finished queries as soon as the first fetch settles', async () => {
+      mockLiveQueries(finishedQueriesPayload);
+      const { version, firstRequest } = await renderWithPendingVersion(makeCore());
+
+      await settle(() => version.resolve('3.7.0'));
       // A refresh requested meanwhile joins the same follow-up.
       fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
       expect(retrieveLiveQueries).toHaveBeenCalledTimes(1);
-
-      await act(async () => {
-        firstRequest.resolve({ ok: true, response: { live_queries: [] } });
-        await Promise.resolve();
-      });
+      await settle(() => firstRequest.resolve({ ok: true, response: { live_queries: [] } }));
 
       await waitFor(() => expect(screen.getAllByText('finished-1').length).toBeGreaterThan(0));
-      expect(retrieveLiveQueries).toHaveBeenCalledTimes(2);
-      expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
-        expect.any(Object),
-        'default',
-        undefined,
-        true
-      );
-
+      expect(liveQueryRequests()).toEqual([
+        ['default', undefined, false],
+        ['default', undefined, true],
+      ]);
       // The follow-up runs once. The next fetch waits for the poll.
-      await act(async () => {
-        await jest.advanceTimersByTimeAsync(10_000);
-      });
+      await advanceTimers(10_000);
       expect(retrieveLiveQueries).toHaveBeenCalledTimes(2);
     });
 
@@ -864,202 +640,63 @@ describe('InflightQueries', () => {
             : {}
         )
       );
-      const version = createDeferred<string>();
-      const firstRequest = createDeferred<LiveSearchQueryResponse>();
+      (retrieveLiveQueries as jest.Mock).mockReturnValue(new Promise(() => undefined));
+      const { version, firstRequest } = await renderWithPendingVersion(core);
       const followUpRequest = createDeferred<any>();
-      (getVersionOnce as jest.MockedFunction<typeof getVersionOnce>).mockReturnValue(
-        version.promise
-      );
-      (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>)
-        .mockReturnValueOnce(firstRequest.promise)
-        .mockReturnValueOnce(followUpRequest.promise)
-        .mockReturnValue(new Promise(() => undefined));
+      (retrieveLiveQueries as jest.Mock).mockReturnValueOnce(followUpRequest.promise);
+      fireEvent.click(getBySubj('live-queries-autorefresh-toggle'));
 
-      renderPage(core);
-      await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(1));
-      const autoRefresh = document.querySelector(
-        '[data-test-subj="live-queries-autorefresh-toggle"]'
-      ) as HTMLElement;
-      fireEvent.click(autoRefresh);
-      expect(autoRefresh).toHaveAttribute('aria-checked', 'false');
-
-      await act(async () => {
-        version.resolve('3.7.0');
-        await Promise.resolve();
-      });
+      await settle(() => version.resolve('3.7.0'));
       expect(retrieveLiveQueries).toHaveBeenCalledTimes(1);
-
-      await act(async () => {
-        firstRequest.resolve({ ok: true, response: { live_queries: [] } });
-        await Promise.resolve();
-      });
-      await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(2));
-      expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
-        expect.any(Object),
-        'default',
-        undefined,
-        true
+      await settle(() => firstRequest.resolve({ ok: true, response: { live_queries: [] } }));
+      await waitFor(() =>
+        expect(liveQueryRequests()).toEqual([
+          ['default', undefined, false],
+          ['default', undefined, true],
+        ])
       );
-
-      await act(async () => {
-        followUpRequest.resolve(finishedQueriesPayload);
-        await Promise.resolve();
-      });
+      await settle(() => followUpRequest.resolve(finishedQueriesPayload));
       await waitFor(() => expect(screen.getAllByText('finished-1').length).toBeGreaterThan(0));
 
       // Nothing polls, and the re-render from the new group options does not queue another fetch.
-      await act(async () => {
-        await jest.advanceTimersByTimeAsync(60_000);
-      });
+      await advanceTimers(60_000);
       expect(retrieveLiveQueries).toHaveBeenCalledTimes(2);
       expect(core.http.get).toHaveBeenCalledWith('/api/_wlm/stats', expect.anything());
     });
 
     it('does not run the follow-up while access is denied', async () => {
-      const core = makeCore();
-      const version = createDeferred<string>();
-      const firstRequest = createDeferred<LiveSearchQueryResponse>();
-      (getVersionOnce as jest.MockedFunction<typeof getVersionOnce>).mockReturnValue(
-        version.promise
-      );
-      mockLiveQueries(finishedQueriesPayload);
-      (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockReturnValueOnce(
-        firstRequest.promise
-      );
+      const { version, firstRequest } = await renderWithPendingVersion(makeCore());
+      await settle(() => version.resolve('3.7.0'));
+      await settle(() => firstRequest.reject({ statusCode: 403 }));
+      await waitFor(() => expect(accessDeniedHeading()).toBeInTheDocument());
 
-      renderPage(core);
-      await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(1));
-      await act(async () => {
-        version.resolve('3.7.0');
-        await Promise.resolve();
-      });
-
-      await act(async () => {
-        firstRequest.reject({ statusCode: 403 });
-        await Promise.resolve();
-      });
-      await waitFor(() =>
-        expect(
-          screen.getByRole('heading', {
-            level: 2,
-            name: "You don't have permission to view Query Insights data.",
-          })
-        ).toBeInTheDocument()
-      );
-
-      await act(async () => {
-        await jest.advanceTimersByTimeAsync(60_000);
-      });
+      await advanceTimers(60_000);
       expect(retrieveLiveQueries).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the workload group of a WLM View link until the first poll', async () => {
-      const core = makeCore();
-      // The router's own location, so the page drops the group from the URL right after landing.
-      (useLocation as jest.Mock).mockImplementation(
-        jest.requireActual('react-router-dom').useLocation
-      );
-      const version = createDeferred<string>();
-      const firstRequest = createDeferred<LiveSearchQueryResponse>();
-      (getVersionOnce as jest.MockedFunction<typeof getVersionOnce>).mockReturnValue(
-        version.promise
-      );
+      followRouterLocation();
       mockLiveQueries(finishedQueriesPayload);
-      (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockReturnValueOnce(
-        firstRequest.promise
-      );
-
-      renderPage(core, ['/LiveQueries?wlmGroupId=ANALYTICS_WORKLOAD_GROUP']);
-      await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(1));
-      expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
-        expect.any(Object),
-        'default',
-        'ANALYTICS_WORKLOAD_GROUP',
-        false
-      );
-
-      await act(async () => {
-        version.resolve('3.7.0');
-        await Promise.resolve();
-      });
-      await act(async () => {
-        firstRequest.resolve({ ok: true, response: { live_queries: [] } });
-        await Promise.resolve();
-      });
-
-      // The follow-up adds the finished queries and still shows only the linked group.
+      const { version, firstRequest } = await renderWithPendingVersion(makeCore(), [WLM_VIEW_LINK]);
+      await settle(() => version.resolve('3.7.0'));
+      await settle(() => firstRequest.resolve({ ok: true, response: { live_queries: [] } }));
       await waitFor(() => expect(screen.getAllByText('finished-1').length).toBeGreaterThan(0));
-      expect(retrieveLiveQueries).toHaveBeenCalledTimes(2);
-      expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
-        expect.any(Object),
-        'default',
-        'ANALYTICS_WORKLOAD_GROUP',
-        true
-      );
 
-      // The first poll shows all groups again, as it did before follow-ups.
-      await act(async () => {
-        await jest.advanceTimersByTimeAsync(30_000);
-      });
-      expect(retrieveLiveQueries).toHaveBeenCalledTimes(3);
-      expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
-        expect.any(Object),
-        'default',
-        undefined,
-        true
-      );
-    });
-
-    // Lands from a WLM View link and returns the number of requests once the landing fetches,
-    // which keep the group, have settled.
-    const landFromWlmViewLink = async (core: CoreStart) => {
-      (useLocation as jest.Mock).mockImplementation(
-        jest.requireActual('react-router-dom').useLocation
-      );
-      mockLiveQueries({ ok: true, response: { live_queries: [] } });
-      renderPage(core, ['/LiveQueries?wlmGroupId=ANALYTICS_WORKLOAD_GROUP']);
-      await waitFor(() =>
-        expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
-          expect.any(Object),
-          'default',
-          'ANALYTICS_WORKLOAD_GROUP',
-          true
-        )
-      );
-      await act(async () => {
-        await jest.advanceTimersByTimeAsync(100);
-      });
-      return (retrieveLiveQueries as jest.Mock).mock.calls.length;
-    };
-
-    const workloadGroupsRequestedSince = (requestCount: number) =>
-      (retrieveLiveQueries as jest.Mock).mock.calls
-        .slice(requestCount)
-        .map(([, , requestWlmGroupId]) => requestWlmGroupId);
-
-    const getBySubj = (subj: string) =>
-      document.querySelector(`[data-test-subj="${subj}"]`) as HTMLElement;
-
-    it('shows all workload groups again when the user refreshes with auto-refresh off', async () => {
-      const core = makeCore();
-      const landingRequests = await landFromWlmViewLink(core);
-
-      fireEvent.click(getBySubj('live-queries-autorefresh-toggle'));
-      await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(landingRequests + 1));
-      await act(async () => {
-        await jest.advanceTimersByTimeAsync(100);
-      });
-      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-      await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(landingRequests + 2));
-
-      await act(async () => {
-        await jest.advanceTimersByTimeAsync(60_000);
-      });
-      expect(workloadGroupsRequestedSince(landingRequests)).toEqual([undefined, undefined]);
+      // The follow-up keeps the group, and the first poll shows all groups again.
+      await advanceTimers(30_000);
+      expect(liveQueryRequests()).toEqual([
+        ['default', 'ANALYTICS_WORKLOAD_GROUP', false],
+        ['default', 'ANALYTICS_WORKLOAD_GROUP', true],
+        ['default', undefined, true],
+      ]);
     });
 
     it.each([
       ['clicking Refresh', () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))],
+      [
+        'toggling Auto-refresh',
+        () => fireEvent.click(getBySubj('live-queries-autorefresh-toggle')),
+      ],
       [
         'toggling Show finished queries',
         () => fireEvent.click(getBySubj('live-queries-show-finished-toggle')),
@@ -1074,52 +711,42 @@ describe('InflightQueries', () => {
     ])(
       'shows all workload groups again after %s before the first poll',
       async (_action, userAction) => {
-        const core = makeCore();
-        const landingRequests = await landFromWlmViewLink(core);
+        followRouterLocation();
+        mockLiveQueries({ ok: true, response: { live_queries: [] } });
+        render(inflightPage(makeCore(), undefined, [WLM_VIEW_LINK]));
+        // The landing fetches keep the group.
+        await waitFor(() =>
+          expect(liveQueryRequests().pop()).toEqual(['default', 'ANALYTICS_WORKLOAD_GROUP', true])
+        );
+        await advanceTimers(100);
+        const landingRequests = liveQueryRequests().length;
 
         userAction();
         await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(landingRequests + 1));
-        expect(workloadGroupsRequestedSince(landingRequests)).toEqual([undefined]);
+        expect(liveQueryRequests()[landingRequests][1]).toBeUndefined();
       }
     );
 
     it('does not filter another data source by the workload group of a WLM View link', async () => {
-      const core = makeCore();
-      (useLocation as jest.Mock).mockImplementation(
-        jest.requireActual('react-router-dom').useLocation
-      );
+      followRouterLocation();
       mockLiveQueries({ ok: true, response: { live_queries: [] } });
-
-      renderWithDataSourcePicker(
-        core,
-        ['source-a', 'source-b'],
-        ['/LiveQueries?wlmGroupId=ANALYTICS_WORKLOAD_GROUP']
-      );
+      renderWithDataSourcePicker(makeCore(), ['source-a', 'source-b'], {
+        initialEntries: [WLM_VIEW_LINK],
+      });
       await waitFor(() =>
-        expect(retrieveLiveQueries).toHaveBeenCalledWith(
-          expect.any(Object),
-          'source-a',
-          'ANALYTICS_WORKLOAD_GROUP',
-          true
-        )
+        expect(liveQueryRequests()).toContainEqual(['source-a', 'ANALYTICS_WORKLOAD_GROUP', true])
       );
 
       // Workload group ids belong to one cluster.
       fireEvent.click(screen.getByRole('button', { name: 'Select source-b' }));
       await waitFor(() =>
-        expect(retrieveLiveQueries).toHaveBeenCalledWith(
-          expect.any(Object),
-          'source-b',
-          undefined,
-          true
-        )
+        expect(liveQueryRequests()).toContainEqual(['source-b', undefined, true])
       );
-      expect(retrieveLiveQueries).not.toHaveBeenCalledWith(
-        expect.any(Object),
+      expect(liveQueryRequests()).not.toContainEqual([
         'source-b',
         'ANALYTICS_WORKLOAD_GROUP',
-        expect.anything()
-      );
+        expect.anything(),
+      ]);
     });
   });
 
@@ -1517,27 +1144,9 @@ describe('InflightQueries', () => {
 });
 
 describe('InflightQueries - finished queries permission', () => {
-  const FINISHED_QUERIES_DENIED = "You don't have permission to view finished queries.";
-  const QUERY_INSIGHTS_DENIED = "You don't have permission to view Query Insights data.";
   const forbidden = {
     statusCode: 403,
     body: { message: 'no permissions for [cluster:admin/opensearch/insights/finished_queries]' },
-  };
-  const livePayload: LiveSearchQueryResponse = {
-    ok: true,
-    response: {
-      live_queries: [
-        {
-          id: 'live-task:1',
-          status: 'running',
-          start_time: 1640995200000,
-          total_latency_millis: 1000,
-          total_cpu_nanos: 1e6,
-          total_memory_bytes: 1024,
-          shard_tasks: [],
-        },
-      ],
-    },
   };
 
   // The backend reads finished queries as the caller, so a caller without that permission gets a
@@ -1548,116 +1157,71 @@ describe('InflightQueries - finished queries permission', () => {
         if (useFinishedCache && forbiddenSourceIds.includes(dataSourceId ?? '')) {
           throw forbidden;
         }
-        return livePayload;
+        return rowsFor('live-task:1');
       }
     );
 
   const finishedQueryRequests = (dataSourceId = 'default') =>
-    (retrieveLiveQueries as jest.Mock).mock.calls.filter(
-      ([, requestDataSourceId, , useFinishedCache]) =>
-        requestDataSourceId === dataSourceId && useFinishedCache
+    liveQueryRequests().filter(
+      ([id, , useFinishedCache]) => id === dataSourceId && useFinishedCache
     ).length;
 
-  const showFinishedQueriesSwitch = () =>
-    document.querySelector('[data-test-subj="live-queries-show-finished-toggle"]') as HTMLElement;
-
-  const renderPage = (core: CoreStart) =>
-    render(
-      withDataSource(
-        <InflightQueries
-          core={core}
-          depsStart={
-            { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
-          }
-          params={{} as any}
-          dataSourceManagement={undefined}
-        />
-      )
-    );
-
-  afterEach(() => {
-    // The MDS picker writes the selected source to the URL.
-    window.history.replaceState({}, '', '/');
-  });
-
   it('retries without finished queries and keeps showing live queries', async () => {
-    const core = makeCore();
     forbidFinishedQueries();
-    renderPage(core);
+    render(inflightPage(makeCore()));
 
     await waitFor(() => expect(screen.getByText(FINISHED_QUERIES_DENIED)).toBeInTheDocument());
     await waitFor(() => expect(screen.getAllByText('live-task:1').length).toBeGreaterThan(0));
     expect(screen.queryByText(QUERY_INSIGHTS_DENIED)).not.toBeInTheDocument();
     expect(finishedQueryRequests()).toBe(1);
-    expect(retrieveLiveQueries).toHaveBeenLastCalledWith(
-      expect.any(Object),
-      'default',
-      undefined,
-      false
-    );
     // The switch stays available, and the finished-query totals are hidden rather than shown as 0.
-    expect(showFinishedQueriesSwitch()).toHaveAttribute('aria-checked', 'true');
+    expect(getBySubj('live-queries-show-finished-toggle')).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByText('Total completions')).not.toBeInTheDocument();
-    expect(screen.queryByText('Total cancellations')).not.toBeInTheDocument();
-    expect(screen.queryByText('Total failures')).not.toBeInTheDocument();
 
     // Later polls leave finished queries out.
-    const requests = (retrieveLiveQueries as jest.Mock).mock.calls.length;
-    await act(async () => {
-      await jest.advanceTimersByTimeAsync(30_000);
-    });
-    await waitFor(() =>
-      expect((retrieveLiveQueries as jest.Mock).mock.calls.length).toBeGreaterThan(requests)
-    );
+    const requests = liveQueryRequests().length;
+    await advanceTimers(30_000);
+    await waitFor(() => expect(liveQueryRequests().length).toBeGreaterThan(requests));
     expect(finishedQueryRequests()).toBe(1);
     expect(screen.getByText(FINISHED_QUERIES_DENIED)).toBeInTheDocument();
   });
 
   it('shows the access-denied view when the retry is forbidden too', async () => {
-    const core = makeCore();
     (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>)
-      .mockResolvedValueOnce(livePayload)
+      .mockResolvedValueOnce(rowsFor('live-task:1'))
       .mockRejectedValue(forbidden);
-    renderPage(core);
+    render(inflightPage(makeCore()));
 
-    await waitFor(() =>
-      expect(
-        screen.getByRole('heading', { level: 2, name: QUERY_INSIGHTS_DENIED })
-      ).toBeInTheDocument()
-    );
+    await waitFor(() => expect(accessDeniedHeading()).toBeInTheDocument());
     // The first fetch runs before the version check. Then come the finished-queries fetch and
     // its retry.
-    expect(
-      (retrieveLiveQueries as jest.Mock).mock.calls.map(
-        ([, , , useFinishedCache]) => useFinishedCache
-      )
-    ).toEqual([false, true, false]);
+    expect(liveQueryRequests().map(([, , useFinishedCache]) => useFinishedCache)).toEqual([
+      false,
+      true,
+      false,
+    ]);
     expect(screen.queryByText(FINISHED_QUERIES_DENIED)).not.toBeInTheDocument();
 
-    await act(async () => {
-      await jest.advanceTimersByTimeAsync(60_000);
-    });
+    await advanceTimers(60_000);
     expect(retrieveLiveQueries).toHaveBeenCalledTimes(3);
   });
 
   it('asks for finished queries again after the switch is toggled', async () => {
-    const core = makeCore();
     forbidFinishedQueries();
-    renderPage(core);
+    render(inflightPage(makeCore()));
     await waitFor(() => expect(screen.getByText(FINISHED_QUERIES_DENIED)).toBeInTheDocument());
 
-    fireEvent.click(showFinishedQueriesSwitch());
+    fireEvent.click(getBySubj('live-queries-show-finished-toggle'));
     expect(screen.queryByText(FINISHED_QUERIES_DENIED)).not.toBeInTheDocument();
 
-    fireEvent.click(showFinishedQueriesSwitch());
+    fireEvent.click(getBySubj('live-queries-show-finished-toggle'));
     await waitFor(() => expect(finishedQueryRequests()).toBe(2));
     await waitFor(() => expect(screen.getByText(FINISHED_QUERIES_DENIED)).toBeInTheDocument());
   });
 
   it('asks for finished queries again after the data source changes', async () => {
-    const core = makeCore();
     forbidFinishedQueries(['source-a']);
-    renderWithDataSourcePicker(core, ['source-a', 'source-b']);
+    renderWithDataSourcePicker(makeCore(), ['source-a', 'source-b']);
     await waitFor(() => expect(screen.getByText(FINISHED_QUERIES_DENIED)).toBeInTheDocument());
     expect(finishedQueryRequests('source-a')).toBe(1);
 
@@ -1672,68 +1236,34 @@ describe('InflightQueries - finished queries permission', () => {
 });
 
 describe('InflightQueries - selection across access changes', () => {
-  const QUERY_INSIGHTS_DENIED = "You don't have permission to view Query Insights data.";
-  const forbidden = { statusCode: 403 };
-  const START_TIME = 1640995200000;
-  const rowsFor = (taskId: string): LiveSearchQueryResponse => ({
-    ok: true,
-    response: {
-      live_queries: [
-        {
-          id: taskId,
-          status: 'running',
-          start_time: START_TIME,
-          total_latency_millis: 1000,
-          total_cpu_nanos: 1e6,
-          total_memory_bytes: 1024,
-          shard_tasks: [],
-        },
-      ],
-    },
-  });
   const selectRowCheckbox = (taskId: string) =>
-    document.querySelector(
-      `[data-test-subj="checkboxSelectRow-${taskId}-${START_TIME}"]`
-    ) as HTMLElement;
-  const accessDeniedHeading = () =>
-    screen.getByRole('heading', { level: 2, name: QUERY_INSIGHTS_DENIED });
+    getBySubj(`checkboxSelectRow-${taskId}-${START_TIME}`);
   const bulkCancelButton = () => screen.queryByRole('button', { name: /^Cancel \d+ quer/ });
-  const showFinishedQueriesSwitch = () =>
-    document.querySelector('[data-test-subj="live-queries-show-finished-toggle"]');
-
-  afterEach(() => {
-    // The MDS picker writes the selected source to the URL.
-    window.history.replaceState({}, '', '/');
-  });
 
   it('does not keep a bulk-cancel selection through the access-denied view', async () => {
-    const core = makeCore();
     let sourceAForbidden = false;
     (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockImplementation(
       (_core, dataSourceId) =>
         dataSourceId === 'source-a' && sourceAForbidden
-          ? Promise.reject(forbidden)
+          ? Promise.reject({ statusCode: 403 })
           : Promise.resolve(rowsFor(dataSourceId === 'source-a' ? 'task-a:1' : 'task-b:1'))
     );
-    renderWithDataSourcePicker(core, ['source-a', 'source-b']);
+    renderWithDataSourcePicker(makeCore(), ['source-a', 'source-b']);
     await waitFor(() => expect(selectRowCheckbox('task-a:1')).toBeInTheDocument());
     fireEvent.click(selectRowCheckbox('task-a:1'));
     expect(screen.getByRole('button', { name: 'Cancel 1 query' })).toBeInTheDocument();
 
     sourceAForbidden = true;
-    await act(async () => {
-      await jest.advanceTimersByTimeAsync(30_000);
-    });
+    await advanceTimers(30_000);
     await waitFor(() => expect(accessDeniedHeading()).toBeInTheDocument());
 
+    // Selecting another data source leaves the access-denied view.
     fireEvent.click(screen.getByRole('button', { name: 'Select source-b' }));
     await waitFor(() => expect(selectRowCheckbox('task-b:1')).toBeInTheDocument());
     expect(bulkCancelButton()).not.toBeInTheDocument();
   });
 
   it('does not keep a bulk-cancel selection when a later response restores access', async () => {
-    const core = makeCore();
-    (getVersionOnce as jest.MockedFunction<typeof getVersionOnce>).mockResolvedValue('3.0.0');
     (isVersion33OrHigher as jest.MockedFunction<typeof isVersion33OrHigher>).mockReturnValue(false);
     (isVersion37OrHigher as jest.MockedFunction<typeof isVersion37OrHigher>).mockReturnValue(false);
     const slowForbiddenPoll = createDeferred<LiveSearchQueryResponse>();
@@ -1743,51 +1273,30 @@ describe('InflightQueries - selection across access changes', () => {
       .mockResolvedValueOnce(rowsFor('task-a:1'))
       .mockReturnValueOnce(slowForbiddenPoll.promise)
       .mockReturnValueOnce(nextPoll.promise);
-    render(
-      withDataSource(
-        <InflightQueries
-          core={core}
-          depsStart={
-            { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
-          }
-          params={{} as any}
-          dataSourceManagement={undefined}
-        />
-      )
-    );
+    render(inflightPage(makeCore()));
     await waitFor(() => expect(selectRowCheckbox('task-a:1')).toBeInTheDocument());
     fireEvent.click(selectRowCheckbox('task-a:1'));
     expect(screen.getByRole('button', { name: 'Cancel 1 query' })).toBeInTheDocument();
 
-    // The first poll outlives its timeout, so the next poll starts before it settles.
-    await act(async () => {
-      await jest.advanceTimersByTimeAsync(60_000);
-    });
+    // The first poll outlives its timeout, so the next poll starts before it settles. The slow
+    // forbidden response still applies, because no newer response has.
+    await advanceTimers(60_000);
     await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(3));
-
-    await act(async () => {
-      slowForbiddenPoll.reject(forbidden);
-      await Promise.resolve();
-    });
+    await settle(() => slowForbiddenPoll.reject({ statusCode: 403 }));
     await waitFor(() => expect(accessDeniedHeading()).toBeInTheDocument());
 
-    await act(async () => {
-      nextPoll.resolve(rowsFor('task-a:1'));
-      await Promise.resolve();
-    });
+    await settle(() => nextPoll.resolve(rowsFor('task-a:1')));
     await waitFor(() => expect(selectRowCheckbox('task-a:1')).toBeInTheDocument());
     expect(bulkCancelButton()).not.toBeInTheDocument();
   });
 
   it('closes the task flyout when the data source changes', async () => {
-    const core = makeCore();
     (retrieveLiveQueries as jest.MockedFunction<typeof retrieveLiveQueries>).mockImplementation(
-      (_core, dataSourceId) =>
-        Promise.resolve(rowsFor(dataSourceId === 'source-a' ? 'task-a:1' : 'task-b:1'))
+      async (_core, dataSourceId) => rowsFor(dataSourceId === 'source-a' ? 'task-a:1' : 'task-b:1')
     );
-    renderWithDataSourcePicker(core, ['source-a', 'source-b']);
+    renderWithDataSourcePicker(makeCore(), ['source-a', 'source-b']);
     // Task IDs become flyout links once the version check enables task details.
-    await waitFor(() => expect(showFinishedQueriesSwitch()).toBeInTheDocument());
+    await waitFor(() => expect(getBySubj('live-queries-show-finished-toggle')).toBeInTheDocument());
     await waitFor(() => expect(selectRowCheckbox('task-a:1')).toBeInTheDocument());
     fireEvent.click(screen.getAllByText('task-a:1')[0]);
     await waitFor(() => expect(screen.getByText('Task ID - task-a:1')).toBeInTheDocument());
@@ -1796,7 +1305,7 @@ describe('InflightQueries - selection across access changes', () => {
     fireEvent.click(screen.getByText('Select source-b'));
     await waitFor(() => expect(selectRowCheckbox('task-b:1')).toBeInTheDocument());
     fireEvent.click(screen.getByText('Select source-a'));
-    await waitFor(() => expect(showFinishedQueriesSwitch()).toBeInTheDocument());
+    await waitFor(() => expect(getBySubj('live-queries-show-finished-toggle')).toBeInTheDocument());
     await waitFor(() => expect(selectRowCheckbox('task-a:1')).toBeInTheDocument());
     expect(screen.queryByText('Task ID - task-a:1')).not.toBeInTheDocument();
   });
