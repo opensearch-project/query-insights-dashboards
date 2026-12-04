@@ -456,6 +456,48 @@ describe('QueryInsights Component', () => {
       expect(within(rowOf(sampleQueries[1].id)).getByText('DSL')).toBeInTheDocument();
     });
 
+    // A PPL query's record names no workload group: each of its searches has its own.
+    const pplWithoutGroup = { ...pplQuery, wlm_group_id: undefined };
+
+    it("shows N/A as a PPL query's workload group", async () => {
+      mockHttp.get.mockResolvedValue({ workload_groups: [] });
+      // A search without one still shows the default group, as before.
+      const searchWithoutGroup = {
+        ...sampleQueries[0],
+        id: 'dsl-no-group',
+        group_by: 'NONE',
+        wlm_group_id: undefined,
+      };
+      await act(async () => {
+        renderQueryInsights(['/'], [pplWithoutGroup, searchWithoutGroup]);
+      });
+
+      await waitFor(() =>
+        expect(within(mainTable()).getByText('ppl-record-1')).toBeInTheDocument()
+      );
+      const ppl = within(rowOf('ppl-record-1'));
+      expect(ppl.getByText('N/A')).toBeInTheDocument();
+      expect(ppl.queryByText('DEFAULT_WORKLOAD_GROUP')).not.toBeInTheDocument();
+      expect(within(rowOf('dsl-no-group')).getByText('DEFAULT_WORKLOAD_GROUP')).toBeInTheDocument();
+    });
+
+    it('counts a PPL query under N/A in the chart by WLM group', async () => {
+      mockHttp.get.mockResolvedValue({ workload_groups: [] });
+      await act(async () => {
+        renderQueryInsights(['/'], [pplWithoutGroup, ...sampleQueries]);
+      });
+
+      const groupBySelect = screen.getAllByRole('combobox')[0];
+      await act(async () => {
+        fireEvent.change(groupBySelect, { target: { value: 'wlm' } });
+      });
+
+      const title = await screen.findByText('Queries by WLM Group');
+      const chartPanel = title.closest('.euiPanel') as HTMLElement;
+      expect(within(chartPanel).getByText('N/A')).toBeInTheDocument();
+      expect(within(chartPanel).queryByText('Unknown')).not.toBeInTheDocument();
+    });
+
     it('filters by query source', async () => {
       await act(async () => {
         renderQueryInsights(['/'], [pplQuery, ...sampleQueries]);
