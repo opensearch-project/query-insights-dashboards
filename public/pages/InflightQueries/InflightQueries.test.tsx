@@ -19,6 +19,7 @@ import {
 } from '../../utils/version-utils';
 import stubLiveQueries from '../../../cypress/fixtures/stub_live_queries.json';
 import stubLiveQueriesPpl from '../../../cypress/fixtures/stub_live_queries_ppl.json';
+import { DEFAULT_REFRESH_INTERVAL } from '../../../common/constants';
 import '@testing-library/jest-dom';
 
 jest.mock('../../../common/utils/QueryUtils');
@@ -2420,6 +2421,37 @@ describe('InflightQueries - PPL queries', () => {
     const row = within(rowOf(FINISHED_ID));
     expect(row.getByText('qibig')).toBeInTheDocument();
     expect(row.queryByText('qib')).not.toBeInTheDocument();
+  });
+
+  it("keeps the page of a finished PPL query's searches when the page refreshes", async () => {
+    // 25 searches, so the table has three pages of 10.
+    const searches = Array.from({ length: 25 }, (_, i) =>
+      childSearch(1640995200000 + i, [`idx_${String(i + 1).padStart(2, '0')}`], 10 + i)
+    );
+    const payload = withFinishedPpl({ count: 25, searches });
+    await renderPage(payload);
+    within(rowOf(FINISHED_ID)).getByText(FINISHED_ID).click();
+    const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    const flyout = title.closest('.euiFlyout') as HTMLElement;
+
+    await act(async () => {
+      (flyout.querySelector('[data-test-subj="pagination-button-1"]') as HTMLElement).click();
+    });
+    expect(tableUnder(within(flyout).getByText('Searches')).getByText('idx_11')).toBeTruthy();
+
+    // Each refresh reads the entry anew, as a new response does.
+    const calls = (retrieveLiveQueries as jest.Mock).mock.calls.length;
+    (retrieveLiveQueries as jest.Mock).mockImplementation(async () =>
+      JSON.parse(JSON.stringify(payload))
+    );
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(DEFAULT_REFRESH_INTERVAL + 100);
+    });
+    expect((retrieveLiveQueries as jest.Mock).mock.calls.length).toBeGreaterThan(calls);
+
+    const table = tableUnder(within(flyout).getByText('Searches'));
+    expect(table.getByText('idx_11')).toBeTruthy();
+    expect(table.queryByText('idx_01')).toBeNull();
   });
 
   it('says when a finished PPL query ran more searches than its entry lists', async () => {
