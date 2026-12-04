@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   EuiButton,
   EuiButtonEmpty,
@@ -149,7 +149,13 @@ export const TaskDetailFlyout: React.FC<Props> = ({
         isFinished ? '' : ' Refresh to update.'
       }`;
   const searchCount = childSearches?.count ?? 0;
-  const listedSearches = childSearches?.searches || [];
+  // A finished entry doesn't change, but each refresh reads it anew. The list stays the same object
+  // while it holds the same searches, or the table would go back to its first page.
+  const listedSearchesJson = JSON.stringify(childSearches?.searches ?? []);
+  const listedSearches: ChildSearch[] = useMemo(
+    () => JSON.parse(listedSearchesJson),
+    [listedSearchesJson]
+  );
   const finishedNote =
     searchCount > 0
       ? `This query has finished. Its CPU and memory include the ${
