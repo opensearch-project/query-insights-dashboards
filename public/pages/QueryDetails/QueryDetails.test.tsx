@@ -4,11 +4,12 @@
  */
 
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import QueryDetails from './QueryDetails';
 import { MockQueries } from '../../../test/testUtils';
 import '@testing-library/jest-dom';
-import { MemoryRouter, Route } from 'react-router-dom';
+import { Route, Router } from 'react-router-dom';
+import { createMemoryHistory, MemoryHistory } from 'history';
 import hash from 'object-hash';
 import { retrieveQueryById } from '../../../common/utils/QueryUtils';
 import { DataSourceContext } from '../TopNQueries/TopNQueries';
@@ -51,6 +52,10 @@ const mockDataSourceContext = {
 };
 
 const mockQuery = MockQueries()[0];
+const queryDetailsPath = (id: string) =>
+  `/query-details/?id=${id}&from=2025-01-21T22:30:33.347Z&to=2025-01-22T22:30:33.347Z&verbose=true`;
+
+const accessDeniedTitle = "You don't have permission to view Query Insights data.";
 
 describe('QueryDetails component', () => {
   beforeEach(() => {
@@ -58,15 +63,13 @@ describe('QueryDetails component', () => {
     (retrieveQueryById as jest.Mock).mockResolvedValue(mockQuery);
   });
 
-  const renderQueryDetails = () => {
+  const renderQueryDetails = (
+    history: MemoryHistory = createMemoryHistory({
+      initialEntries: [queryDetailsPath(hash(mockQuery.id))],
+    })
+  ) => {
     return render(
-      <MemoryRouter
-        initialEntries={[
-          `/query-details/?id=${hash(
-            mockQuery.id
-          )}&from=2025-01-21T22:30:33.347Z&to=2025-01-22T22:30:33.347Z&verbose=true`,
-        ]}
-      >
+      <Router history={history}>
         <DataSourceContext.Provider value={mockDataSourceContext}>
           <Route path="/query-details">
             <QueryDetails
@@ -77,7 +80,7 @@ describe('QueryDetails component', () => {
             />
           </Route>
         </DataSourceContext.Provider>
-      </MemoryRouter>
+      </Router>
     );
   };
 
@@ -106,6 +109,42 @@ describe('QueryDetails component', () => {
 
     expect(sourceSection).toBeInTheDocument();
     expect(latencyChart).toBeInTheDocument();
+  });
+
+  it('shows an access-denied message instead of query details for a forbidden response', async () => {
+    (retrieveQueryById as jest.Mock).mockRejectedValue({
+      statusCode: 403,
+      body: { message: '[security_exception] no permissions for top queries' },
+    });
+
+    const { container } = renderQueryDetails();
+
+    expect(
+      await screen.findByRole('heading', { level: 2, name: accessDeniedTitle })
+    ).toBeInTheDocument();
+    expect(getByTestSubj(container, 'query-details-source-section')).not.toBeInTheDocument();
+  });
+
+  it('ignores a stale forbidden response after navigating to another query', async () => {
+    let rejectQueryA: (error: unknown) => void = () => undefined;
+    const queryA = new Promise((_resolve, reject) => {
+      rejectQueryA = reject;
+    });
+    (retrieveQueryById as jest.Mock).mockImplementation((_core, _dataSourceId, _from, _to, id) =>
+      id === 'query-a' ? queryA : Promise.resolve({ ...mockQuery, id })
+    );
+    const history = createMemoryHistory({ initialEntries: [queryDetailsPath('query-a')] });
+    renderQueryDetails(history);
+
+    await act(async () => history.push(queryDetailsPath('query-b')));
+    await act(async () => rejectQueryA({ statusCode: 403 }));
+
+    expect((retrieveQueryById as jest.Mock).mock.calls.map((call) => call[4])).toEqual([
+      'query-a',
+      'query-b',
+    ]);
+    expect(screen.queryByText(accessDeniedTitle)).not.toBeInTheDocument();
+    expect(screen.getAllByRole('heading', { name: 'Latency' }).length).toBeGreaterThan(0);
   });
 
   it('renders the ECharts latency chart', async () => {

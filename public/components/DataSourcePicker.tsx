@@ -11,7 +11,11 @@ import {
 } from 'src/plugins/data_source_management/public';
 import { AppMountParameters, CoreStart } from '../../../../src/core/public';
 import { QueryInsightsDashboardsPluginStartDependencies } from '../types';
-import { getDataSourceEnabledUrl, isDataSourceCompatible } from '../utils/datasource-utils';
+import {
+  getDataSourceEnabledUrl,
+  getDataSourceFromUrl,
+  isDataSourceCompatible,
+} from '../utils/datasource-utils';
 
 export interface DataSourceMenuProps {
   dataSourceManagement?: DataSourceManagementPluginSetup;
@@ -41,15 +45,25 @@ export const DataSourceMenu = React.memo(
       dataSourceFilter = isDataSourceCompatible,
     } = props;
     const { setHeaderActionMenu } = params;
-    const DataSourceMenuComponent =
-      dataSourceManagement?.ui.getDataSourceMenu<DataSourceSelectableConfig>();
+    const DataSourceMenuComponent = React.useMemo(
+      () => dataSourceManagement?.ui.getDataSourceMenu<DataSourceSelectableConfig>(),
+      [dataSourceManagement]
+    );
 
     const dataSourceEnabled = !!depsStart.dataSource?.dataSourceEnabled;
 
     const wrapSetDataSourceWithUpdateUrl = (dataSources: DataSourceOption[]) => {
-      window.history.replaceState({}, '', getDataSourceEnabledUrl(dataSources[0]).toString());
-      setDataSource(dataSources[0]);
-      onSelectedDataSource();
+      const nextDataSource = dataSources[0];
+      if (!nextDataSource) return;
+
+      // Compare with the URL because Query Insights reads and saves use the URL's data source.
+      // The context can already name the reported data source while the URL still names another.
+      const dataSourceChanged = (nextDataSource.id ?? '') !== (getDataSourceFromUrl().id ?? '');
+      window.history.replaceState({}, '', getDataSourceEnabledUrl(nextDataSource).toString());
+      setDataSource(nextDataSource);
+      if (dataSourceChanged) {
+        onSelectedDataSource();
+      }
     };
 
     return dataSourceEnabled ? (
@@ -74,7 +88,8 @@ export const DataSourceMenu = React.memo(
   },
   (prevProps, newProps) =>
     prevProps.selectedDataSource.id === newProps.selectedDataSource.id &&
-    prevProps.dataSourcePickerReadOnly === newProps.dataSourcePickerReadOnly
+    prevProps.dataSourcePickerReadOnly === newProps.dataSourcePickerReadOnly &&
+    prevProps.onSelectedDataSource === newProps.onSelectedDataSource
 );
 
 // Use the same component for both Query Insights and WLM

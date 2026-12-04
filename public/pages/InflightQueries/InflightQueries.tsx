@@ -22,6 +22,7 @@ import {
   EuiBadge,
   EuiAccordion,
   EuiToolTip,
+  EuiCallOut,
 } from '@elastic/eui';
 import {
   RadialChart,
@@ -50,11 +51,17 @@ import {
   USERNAME,
   USER_ROLES,
   BACKEND_ROLES,
+  QUERY_INSIGHTS_FINISHED_QUERIES_ACCESS_DENIED_TITLE,
+  QUERY_INSIGHTS_FINISHED_QUERIES_ACCESS_DENIED_DESCRIPTION,
 } from '../../../common/constants';
 import { QueryInsightsDashboardsPluginStartDependencies } from '../../types';
 import { DataSourceContext } from '../TopNQueries/TopNQueries';
 import { QueryInsightsDataSourceMenu } from '../../components/DataSourcePicker';
-import { getSecurityPluginStatus, SecurityPluginStatus } from '../../utils/datasource-utils';
+import {
+  getDataSourceFromUrl,
+  getSecurityPluginStatus,
+  SecurityPluginStatus,
+} from '../../utils/datasource-utils';
 import {
   getVersionOnce,
   isVersion33OrHigher,
@@ -76,6 +83,8 @@ import {
   pplIndices,
   pplQueryText,
 } from '../../utils/live-query-utils';
+import { QueryInsightsAccessDenied } from '../../components/QueryInsightsAccessDenied';
+import { isForbiddenError } from '../../../common/utils/ErrorUtils';
 
 type LiveQueryRaw = NonNullable<LiveSearchQueryResponse['response']>['live_queries'][number];
 
@@ -129,24 +138,52 @@ export const InflightQueries = ({
   depsStart,
   params,
   dataSourceManagement,
+  onDataSourceChange,
 }: {
   core: CoreStart;
   params: AppMountParameters;
   dataSourceManagement?: DataSourceManagementPluginSetup;
   depsStart: QueryInsightsDashboardsPluginStartDependencies;
+  onDataSourceChange?: () => Promise<void> | void;
 }) => {
-  const isFetching = useRef(false);
+  const activeFetch = useRef<{ sourceId: string; requestKey: string; token: number } | null>(null);
+  const nextFetchToken = useRef(0);
+  // Set when the in-flight fetch blocks a call that asks for different parameters. The fetch
+  // effect then runs once more after that fetch settles.
+  const followUpFetchPending = useRef(false);
+  const [followUpFetchCount, setFollowUpFetchCount] = useState(0);
+  const latestLiveQueryRequestId = useRef(0);
+  const latestAppliedLiveQueryRequestId = useRef(0);
   const [query, setQuery] = useState<LiveSearchQueryResponse | null>(null);
+  const [accessDenied, setAccessDenied] = useState(false);
   const { dataSource, setDataSource } = useContext(DataSourceContext)!;
+  // A page opened without a dataSource URL param has no id until the MDS picker mounts and
+  // reports the local cluster as ''. Both mean the local cluster, so compare one normalized id.
+  const dataSourceId = dataSource?.id ?? '';
+  const selectedDataSourceId = useRef(dataSourceId);
+  selectedDataSourceId.current = dataSourceId;
   const [nodeCounts, setNodeCounts] = useState<Record<string, number>>({});
   const [indexCounts, setIndexCounts] = useState<Record<string, number>>({});
 
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
   const [showFinishedQueries, setShowFinishedQueries] = useState(true);
+  // The source that denied its finished queries. Requests to it leave them out until the source
+  // changes or the switch is toggled.
+  const [finishedQueriesDeniedDataSourceId, setFinishedQueriesDeniedDataSourceId] =
+    useState<string>();
+  const finishedQueriesDenied = finishedQueriesDeniedDataSourceId === dataSourceId;
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [refreshInterval, setRefreshInterval] = useState(DEFAULT_REFRESH_INTERVAL);
 
   const [wlmGroupOptions, setWlmGroupOptions] = useState<Array<{ id: string; name: string }>>([]);
+
+  const invalidatePendingLiveQueryResponses = useCallback(() => {
+    latestAppliedLiveQueryRequestId.current = ++latestLiveQueryRequestId.current;
+  }, []);
+
+  useEffect(() => {
+    return () => invalidatePendingLiveQueryResponses();
+  }, [dataSourceId, invalidatePendingLiveQueryResponses]);
 
   const location = useLocation();
   const history = useHistory();
@@ -154,16 +191,27 @@ export const InflightQueries = ({
   const initialWlmGroup = urlSearchParams.get(WLM_GROUP_ID_PARAM) || '';
 
   const wlmGroupId = initialWlmGroup !== '' ? initialWlmGroup : undefined;
+  // The URL cleanup below drops the group of a WLM 'View' link right after landing. Requests keep
+  // it until the first poll, so follow-up fetches do not replace the group's view sooner. Fetches
+  // the user starts show all groups, as the first poll does.
+  const landingWlmGroupId = useRef(wlmGroupId);
   const wlmIdToNameMap = React.useMemo(
     () => Object.fromEntries(wlmGroupOptions.map((g) => [g.id, g.name])),
     [wlmGroupOptions]
   );
 
-  const [wlmAvailable, setWlmAvailable] = useState<boolean>(false);
-  const [queryInsightWlmNavigationSupported, setQueryInsightWlmNavigationSupported] =
+  const [detectedWlmAvailable, setWlmAvailable] = useState<boolean>(false);
+  const [detectedQueryInsightWlmNavigationSupported, setQueryInsightWlmNavigationSupported] =
     useState<boolean>(false);
-  const [taskDetailSupported, setTaskDetailSupported] = useState<boolean>(false);
-  const [userInfoVersionGate, setUserInfoVersionGate] = useState<boolean>(false);
+  const [detectedTaskDetailSupported, setTaskDetailSupported] = useState<boolean>(false);
+  const [detectedUserInfoVersionGate, setUserInfoVersionGate] = useState<boolean>(false);
+  const [capabilityDataSourceId, setCapabilityDataSourceId] = useState<string | undefined>();
+  const capabilitiesAreCurrent = capabilityDataSourceId === dataSourceId;
+  const wlmAvailable = capabilitiesAreCurrent && detectedWlmAvailable;
+  const queryInsightWlmNavigationSupported =
+    capabilitiesAreCurrent && detectedQueryInsightWlmNavigationSupported;
+  const taskDetailSupported = capabilitiesAreCurrent && detectedTaskDetailSupported;
+  const userInfoVersionGate = capabilitiesAreCurrent && detectedUserInfoVersionGate;
   // User info comes from the security plugin, so gate on it being available too. Wait for the
   // probe before showing the columns (avoids a flash), then fail open.
   const [securityStatus, setSecurityStatus] = useState<SecurityPluginStatus>('unknown');
@@ -171,13 +219,13 @@ export const InflightQueries = ({
   const wlmCacheRef = useRef<Record<string, boolean>>({});
 
   const detectWlm = useCallback(async (): Promise<boolean> => {
-    const cacheKey = dataSource?.id || 'default';
+    const cacheKey = dataSourceId || 'default';
     if (wlmCacheRef.current[cacheKey] !== undefined) {
       return wlmCacheRef.current[cacheKey];
     }
 
     try {
-      const httpQuery = dataSource?.id ? { dataSourceId: dataSource.id } : undefined;
+      const httpQuery = dataSourceId ? { dataSourceId } : undefined;
       const res = await core.http.get('/api/_wlm/workload_group', { query: httpQuery });
       const hasValidStructure = Boolean(
         res && typeof res === 'object' && Array.isArray(res.workload_groups)
@@ -189,60 +237,70 @@ export const InflightQueries = ({
       wlmCacheRef.current[cacheKey] = false;
       return false;
     }
-  }, [core.http, dataSource?.id]);
+  }, [core.http, dataSourceId]);
 
   useEffect(() => {
     let cancelled = false;
-
-    setQueryInsightWlmNavigationSupported(false);
-    setTaskDetailSupported(false);
-    setUserInfoVersionGate(false);
-    setWlmAvailable(false);
+    const requestDataSourceId = dataSourceId;
+    const isCurrentDataSource = () =>
+      !cancelled && requestDataSourceId === selectedDataSourceId.current;
 
     const checkWlmSupport = async () => {
       try {
-        const version = await getVersionOnce(dataSource?.id || '');
-        if (cancelled) return;
-
+        const version = await getVersionOnce(requestDataSourceId || '');
+        if (!isCurrentDataSource()) {
+          return;
+        }
         const versionSupported = isVersion33OrHigher(version);
+        setWlmAvailable(false);
         setQueryInsightWlmNavigationSupported(versionSupported);
         setTaskDetailSupported(isVersion37OrHigher(version));
         // Live queries expose user info from LiveQueryRecord, which the backend added in 3.8,
         // so the Live Queries user-info columns are gated at 3.8. (Top-N / Query Details read
         // SearchQueryRecord, which has carried user info since 3.5 — hence the different gate.)
         setUserInfoVersionGate(isVersion38OrHigher(version));
+        setCapabilityDataSourceId(requestDataSourceId);
 
         if (versionSupported) {
           const hasWlm = await detectWlm();
-
-          if (!cancelled) {
+          if (isCurrentDataSource()) {
             setWlmAvailable(hasWlm);
           }
+        } else {
+          setWlmAvailable(false);
         }
       } catch (e) {
-        console.warn('Failed to check version for WLM groups support', e);
-        if (!cancelled) {
-          setQueryInsightWlmNavigationSupported(false);
-          setTaskDetailSupported(false);
-          setWlmAvailable(false);
-          setUserInfoVersionGate(false);
+        if (!isCurrentDataSource()) {
+          return;
         }
+        console.warn('Failed to check version for WLM groups support', e);
+        setWlmAvailable(false);
+        setQueryInsightWlmNavigationSupported(false);
+        setTaskDetailSupported(false);
+        setUserInfoVersionGate(false);
+        setCapabilityDataSourceId(requestDataSourceId);
       }
     };
 
+    setCapabilityDataSourceId(undefined);
+    setWlmAvailable(false);
+    setQueryInsightWlmNavigationSupported(false);
+    setTaskDetailSupported(false);
+    setUserInfoVersionGate(false);
     checkWlmSupport();
 
     return () => {
       cancelled = true;
     };
-  }, [detectWlm, dataSource?.id]);
+  }, [detectWlm, dataSourceId]);
 
   useEffect(() => {
     let cancelled = false;
+    const requestDataSourceId = dataSourceId;
     setSecurityProbed(false);
     (async () => {
-      const status = await getSecurityPluginStatus(core.http, dataSource?.id);
-      if (!cancelled) {
+      const status = await getSecurityPluginStatus(core.http, requestDataSourceId);
+      if (!cancelled && requestDataSourceId === selectedDataSourceId.current) {
         setSecurityStatus(status);
         setSecurityProbed(true);
       }
@@ -250,7 +308,7 @@ export const InflightQueries = ({
     return () => {
       cancelled = true;
     };
-  }, [core.http, dataSource?.id]);
+  }, [core.http, dataSourceId]);
 
   // Clean URL after extracting wlmGroupId
   useEffect(() => {
@@ -267,14 +325,25 @@ export const InflightQueries = ({
   }>({ total_completions: 0, total_cancellations: 0, total_failures: 0 });
 
   const fetchActiveWlmGroups = useCallback(async () => {
-    const httpQuery = dataSource?.id ? { dataSourceId: dataSource.id } : undefined;
+    const requestDataSourceId = dataSourceId;
+    const isCurrentDataSource = () => requestDataSourceId === selectedDataSourceId.current;
+    if (!isCurrentDataSource()) {
+      return {};
+    }
+    const httpQuery = requestDataSourceId ? { dataSourceId: requestDataSourceId } : undefined;
     let statsBody: WlmStatsBody = {};
     try {
       const statsRes = await core.http.get(API_ENDPOINTS.WLM_STATS, { query: httpQuery });
+      if (!isCurrentDataSource()) {
+        return {};
+      }
       statsBody = statsRes as WlmStatsBody;
     } catch (e) {
+      if (!isCurrentDataSource()) {
+        return {};
+      }
       console.warn('[LiveQueries] Failed to fetch WLM stats', e);
-      setWlmGroupOptions([]);
+      setWlmGroupOptions((current) => (current.length === 0 ? current : []));
       return {};
     }
 
@@ -320,6 +389,9 @@ export const InflightQueries = ({
         const groupsRes = await core.http.get(API_ENDPOINTS.WLM_WORKLOAD_GROUP, {
           query: httpQuery,
         });
+        if (!isCurrentDataSource()) {
+          return {};
+        }
         const details = ((groupsRes as { body?: { workload_groups?: WlmGroupDetail[] } }).body
           ?.workload_groups ??
           (groupsRes as { workload_groups?: WlmGroupDetail[] }).workload_groups ??
@@ -328,15 +400,25 @@ export const InflightQueries = ({
         for (const g of details) idToNameMap[g._id] = g.name;
       }
     } catch (e) {
+      if (!isCurrentDataSource()) {
+        return {};
+      }
       console.warn('[LiveQueries] Failed to fetch workload groups', e);
     }
 
+    if (!isCurrentDataSource()) {
+      return {};
+    }
     const options = queryInsightWlmNavigationSupported
       ? Array.from(activeGroupIds).map((id) => ({ id, name: idToNameMap[id] || id }))
       : [];
-    setWlmGroupOptions(options);
+    // Keep the current array when the groups are unchanged. A new array would recreate the fetch
+    // callbacks and rerun the fetch effect after every poll.
+    setWlmGroupOptions((current) =>
+      JSON.stringify(current) === JSON.stringify(options) ? current : options
+    );
     return idToNameMap;
-  }, [core.http, dataSource?.id, wlmGroupId, queryInsightWlmNavigationSupported]);
+  }, [core.http, dataSourceId, wlmGroupId, queryInsightWlmNavigationSupported]);
 
   const liveQueries = query?.response?.live_queries ?? [];
 
@@ -355,16 +437,65 @@ export const InflightQueries = ({
     return `${loc[1]} ${loc[2]}, ${loc[3]} @ ${date.toLocaleTimeString('en-US')}`;
   };
 
+  // Finished queries come from the backend's finished-queries cache, which 3.7+ clusters have.
+  const requestFinishedQueries =
+    taskDetailSupported && showFinishedQueries && !finishedQueriesDenied;
+
   const fetchLiveQueries = useCallback(
     async (idToNameMapParam?: Record<string, string>) => {
-      const retrieved = await retrieveLiveQueries(
-        core,
-        dataSource?.id,
-        wlmGroupId,
-        taskDetailSupported && showFinishedQueries
-      );
+      const requestDataSourceId = dataSourceId;
+      if (requestDataSourceId !== selectedDataSourceId.current) {
+        return;
+      }
+      const requestId = ++latestLiveQueryRequestId.current;
+      const canApplyResponse = () =>
+        requestId > latestAppliedLiveQueryRequestId.current &&
+        requestDataSourceId === selectedDataSourceId.current;
+      let retrieved: LiveSearchQueryResponse;
+      try {
+        retrieved = await retrieveLiveQueries(
+          core,
+          requestDataSourceId,
+          wlmGroupId ?? landingWlmGroupId.current,
+          requestFinishedQueries
+        );
+      } catch (error) {
+        if (!canApplyResponse()) {
+          return;
+        }
+        if (isForbiddenError(error)) {
+          if (requestFinishedQueries) {
+            // The backend reads finished queries as the caller and fails the whole request when
+            // that permission is missing. Leave them out for this source. That changes the
+            // request, so the fetch effect retries once for the live queries alone.
+            setFinishedQueriesDeniedDataSourceId(requestDataSourceId);
+            return;
+          }
+          latestAppliedLiveQueryRequestId.current = requestId;
+          setAccessDenied(true);
+          setQuery(null);
+          setNodeCounts({});
+          setIndexCounts({});
+          setFinishedQueryStats({
+            total_completions: 0,
+            total_cancellations: 0,
+            total_failures: 0,
+          });
+          // The access-denied view unmounts the table, which then stops pruning the selection.
+          setSelectedItems([]);
+          setSelectedTaskId(null);
+          return;
+        }
+        throw error;
+      }
+
+      if (!canApplyResponse()) {
+        return;
+      }
 
       if (retrieved?.response?.live_queries) {
+        latestAppliedLiveQueryRequestId.current = requestId;
+        setAccessDenied(false);
         const mapFromOptions: Record<string, string> = Object.fromEntries(
           wlmGroupOptions.map((g) => [g.id, g.name])
         );
@@ -514,7 +645,7 @@ export const InflightQueries = ({
       }
     },
     // deps for react-hooks/exhaustive-deps
-    [core, dataSource?.id, wlmGroupId, wlmGroupOptions, showFinishedQueries, taskDetailSupported]
+    [core, dataSourceId, wlmGroupId, wlmGroupOptions, showFinishedQueries, requestFinishedQueries]
   );
 
   function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -533,40 +664,78 @@ export const InflightQueries = ({
   }
 
   const fetchLiveQueriesSafe = useCallback(async () => {
-    if (isFetching.current) return;
-    isFetching.current = true;
+    const sourceId = dataSourceId;
+    const requestKey = JSON.stringify([
+      wlmGroupId ?? landingWlmGroupId.current,
+      requestFinishedQueries,
+      queryInsightWlmNavigationSupported,
+    ]);
+    if (activeFetch.current?.sourceId === sourceId) {
+      // Polls and re-renders repeat the in-flight request, so drop them. A call that asks for
+      // different parameters, such as after a capability or toggle change, runs after it settles.
+      if (activeFetch.current.requestKey !== requestKey) {
+        followUpFetchPending.current = true;
+      }
+      return;
+    }
+    const token = ++nextFetchToken.current;
+    activeFetch.current = { sourceId, requestKey, token };
+    // This fetch uses the current parameters, so it covers any follow-up still pending.
+    followUpFetchPending.current = false;
     try {
+      let idToNameMap: Record<string, string> | undefined;
       if (queryInsightWlmNavigationSupported) {
         try {
-          await withTimeout(fetchActiveWlmGroups(), refreshInterval - 500);
+          idToNameMap = await withTimeout(fetchActiveWlmGroups(), refreshInterval - 500);
         } catch (e) {
           console.warn('[LiveQueries] fetchActiveWlmGroups timed out or failed', e);
         }
       }
       try {
-        await withTimeout(fetchLiveQueries(), refreshInterval - 500);
+        await withTimeout(fetchLiveQueries(idToNameMap), refreshInterval - 500);
       } catch (e) {
         console.warn('[LiveQueries] fetchLiveQueries timed out or failed', e);
       }
     } finally {
-      isFetching.current = false;
+      if (activeFetch.current?.token === token) {
+        activeFetch.current = null;
+        if (followUpFetchPending.current) {
+          followUpFetchPending.current = false;
+          // Rerun the fetch effect, which uses the then-current source and parameters and does
+          // not fetch while access is denied.
+          setFollowUpFetchCount((count) => count + 1);
+        }
+      }
     }
-  }, [refreshInterval, fetchActiveWlmGroups, fetchLiveQueries, queryInsightWlmNavigationSupported]);
+  }, [
+    dataSourceId,
+    refreshInterval,
+    fetchActiveWlmGroups,
+    fetchLiveQueries,
+    queryInsightWlmNavigationSupported,
+    wlmGroupId,
+    requestFinishedQueries,
+  ]);
 
   useEffect(() => {
+    if (accessDenied) return;
+
     void fetchLiveQueriesSafe();
 
     if (!autoRefreshEnabled) return;
     const interval = setInterval(() => {
+      landingWlmGroupId.current = undefined;
       void fetchLiveQueriesSafe();
     }, refreshInterval);
 
     return () => clearInterval(interval);
   }, [
     autoRefreshEnabled,
+    accessDenied,
     refreshInterval,
     fetchLiveQueriesSafe,
     queryInsightWlmNavigationSupported,
+    followUpFetchCount,
   ]);
 
   const [pagination, setPagination] = useState({ pageIndex: 0 });
@@ -844,21 +1013,57 @@ export const InflightQueries = ({
     }));
   };
 
+  const dataSourceMenu = (
+    <QueryInsightsDataSourceMenu
+      coreStart={core}
+      depsStart={depsStart}
+      params={params}
+      dataSourceManagement={dataSourceManagement}
+      setDataSource={setDataSource}
+      selectedDataSource={dataSource}
+      onManageDataSource={() => {}}
+      onSelectedDataSource={() => {
+        // The picker writes the reported data source to the URL before calling this. When it is
+        // the one this page already shows, only the URL was behind, so keep the live queries and
+        // reload only Top N, which reads the URL.
+        if ((getDataSourceFromUrl().id ?? '') === (selectedDataSourceId.current ?? '')) {
+          void onDataSourceChange?.();
+          return;
+        }
+        invalidatePendingLiveQueryResponses();
+        // Workload group ids belong to one cluster, so another source is not filtered by them.
+        landingWlmGroupId.current = undefined;
+        setAccessDenied(false);
+        setFinishedQueriesDeniedDataSourceId(undefined);
+        setSelectedItems([]);
+        setSelectedTaskId(null);
+        setQuery(null);
+        setNodeCounts({});
+        setIndexCounts({});
+        setFinishedQueryStats({
+          total_completions: 0,
+          total_cancellations: 0,
+          total_failures: 0,
+        });
+        void onDataSourceChange?.();
+      }}
+      dataSourcePickerReadOnly={false}
+    />
+  );
+
+  if (accessDenied) {
+    return (
+      <div>
+        {dataSourceMenu}
+        <EuiSpacer size="m" />
+        <QueryInsightsAccessDenied dataTestSubj="liveQueriesAccessDenied" />
+      </div>
+    );
+  }
+
   return (
     <div>
-      <QueryInsightsDataSourceMenu
-        coreStart={core}
-        depsStart={depsStart}
-        params={params}
-        dataSourceManagement={dataSourceManagement}
-        setDataSource={setDataSource}
-        selectedDataSource={dataSource}
-        onManageDataSource={() => {}}
-        onSelectedDataSource={() => {
-          fetchLiveQueries(); // re-fetch queries when data source changes
-        }}
-        dataSourcePickerReadOnly={false}
-      />
+      {dataSourceMenu}
       <EuiSpacer size="m" />
       <EuiFlexGroup alignItems="flexStart" gutterSize="m">
         <EuiFlexItem grow>
@@ -891,7 +1096,12 @@ export const InflightQueries = ({
                 <EuiSwitch
                   label={<span style={{ fontSize: '16px' }}>Show finished queries</span>}
                   checked={showFinishedQueries}
-                  onChange={(e) => setShowFinishedQueries(e.target.checked)}
+                  onChange={(e) => {
+                    // Toggling asks for finished queries again, in case access was granted.
+                    setFinishedQueriesDeniedDataSourceId(undefined);
+                    landingWlmGroupId.current = undefined;
+                    setShowFinishedQueries(e.target.checked);
+                  }}
                   data-test-subj="live-queries-show-finished-toggle"
                 />
               </EuiFlexItem>
@@ -900,14 +1110,20 @@ export const InflightQueries = ({
               <EuiSwitch
                 label={<span style={{ fontSize: '16px' }}>Auto-refresh</span>}
                 checked={autoRefreshEnabled}
-                onChange={(e) => setAutoRefreshEnabled(e.target.checked)}
+                onChange={(e) => {
+                  landingWlmGroupId.current = undefined;
+                  setAutoRefreshEnabled(e.target.checked);
+                }}
                 data-test-subj="live-queries-autorefresh-toggle"
               />
             </EuiFlexItem>
             <EuiFlexItem grow={false}>
               <EuiSelect
                 value={String(refreshInterval)}
-                onChange={(e) => setRefreshInterval(parseInt(e.target.value, 10))}
+                onChange={(e) => {
+                  landingWlmGroupId.current = undefined;
+                  setRefreshInterval(parseInt(e.target.value, 10));
+                }}
                 options={REFRESH_INTERVAL_OPTIONS}
                 disabled={!autoRefreshEnabled}
                 data-test-subj="live-queries-refresh-interval"
@@ -918,6 +1134,7 @@ export const InflightQueries = ({
               <EuiButton
                 iconType="refresh"
                 onClick={async () => {
+                  landingWlmGroupId.current = undefined;
                   await fetchLiveQueriesSafe();
                 }}
                 data-test-subj="live-queries-refresh-button"
@@ -929,6 +1146,21 @@ export const InflightQueries = ({
         </EuiFlexItem>
       </EuiFlexGroup>
       <EuiSpacer size="m" />
+      {taskDetailSupported && showFinishedQueries && finishedQueriesDenied && (
+        <>
+          {/* eslint-disable-next-line @elastic/eui/callout-announce-on-mount -- not an OUI prop */}
+          <EuiCallOut
+            title={QUERY_INSIGHTS_FINISHED_QUERIES_ACCESS_DENIED_TITLE}
+            color="warning"
+            iconType="alert"
+            size="s"
+            data-test-subj="liveQueriesFinishedQueriesAccessDenied"
+          >
+            <p>{QUERY_INSIGHTS_FINISHED_QUERIES_ACCESS_DENIED_DESCRIPTION}</p>
+          </EuiCallOut>
+          <EuiSpacer size="m" />
+        </>
+      )}
 
       <EuiPanel>
         <EuiAccordion
@@ -1189,7 +1421,8 @@ export const InflightQueries = ({
               </EuiPanel>
             </EuiFlexItem>
           </EuiFlexGroup>
-          {taskDetailSupported && showFinishedQueries && (
+          {/* Without finished queries these totals would read 0, so hide them. */}
+          {taskDetailSupported && showFinishedQueries && !finishedQueriesDenied && (
             <EuiFlexGroup>
               {/* Finished Query Stats Panels */}
               <EuiFlexItem>

@@ -29,6 +29,8 @@ jest.mock('../../utils/version-utils', () => ({
 // Security plugin probe: default to available so user-info columns render deterministically
 // and the async probe doesn't leak state updates across tests.
 jest.mock('../../utils/datasource-utils', () => ({
+  // The data source picker uses the real URL helpers.
+  ...jest.requireActual('../../utils/datasource-utils'),
   getSecurityPluginStatus: jest.fn().mockResolvedValue('available'),
 }));
 
@@ -43,6 +45,9 @@ const mockCore = {
   },
   application: {
     navigateToApp: mockNavigateToApp,
+  },
+  savedObjects: {
+    client: {},
   },
 } as any;
 
@@ -60,6 +65,7 @@ const mockDataSourceContext = {
 };
 
 const mockRetrieveQueries = jest.fn();
+const mockOnDataSourceChange = jest.fn();
 
 const mockHttp = {
   get: jest.fn(),
@@ -108,7 +114,7 @@ const clickTypeOption = async (label: 'group' | 'query') => {
   fireEvent.click(btn);
 };
 
-const renderQueryInsights = (initialEntries = ['/']) =>
+const renderQueryInsights = (initialEntries = ['/'], accessDenied = false, depsStart = {} as any) =>
   render(
     <MemoryRouter initialEntries={initialEntries}>
       <DataSourceContext.Provider value={mockDataSourceContext}>
@@ -120,11 +126,13 @@ const renderQueryInsights = (initialEntries = ['/']) =>
           currStart="now-15m"
           currEnd="now"
           retrieveQueries={mockRetrieveQueries}
+          onDataSourceChange={mockOnDataSourceChange}
           // @ts-ignore
           core={mockCoreWithHttp}
-          depsStart={{} as any}
+          depsStart={depsStart}
           params={{} as any}
           dataSourceManagement={dataSourceManagementMock}
+          accessDenied={accessDenied}
         />
       </DataSourceContext.Provider>
     </MemoryRouter>
@@ -143,6 +151,42 @@ describe('QueryInsights Component', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     localStorage.clear();
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('shows an access-denied callout instead of the empty dashboard', () => {
+    renderQueryInsights(['/'], true);
+
+    const alert = screen.getByRole('alert');
+    expect(
+      within(alert).getByRole('heading', {
+        level: 2,
+        name: "You don't have permission to view Query Insights data.",
+      })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Ask your administrator to grant the required Query Insights read permission.'
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByPlaceholderText('e.g. latency >= 100 AND type = query')
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+
+  it('delegates a data source change to the parent refresh handler', () => {
+    renderQueryInsights(['/'], false, { dataSource: { dataSourceEnabled: true } });
+
+    const dataSourceMenuProps = (dataSourceMenuMock as jest.Mock).mock.calls[0][0];
+    act(() => {
+      dataSourceMenuProps.componentConfig.onSelectedDataSources([
+        { id: 'next-source', label: 'Next source' },
+      ]);
+    });
+
+    expect(mockOnDataSourceChange).toHaveBeenCalledTimes(1);
+    expect(mockRetrieveQueries).not.toHaveBeenCalled();
   });
 
   describe('WLM group URL parameter extraction', () => {
@@ -243,6 +287,7 @@ describe('QueryInsights Component', () => {
               currStart="now-15m"
               currEnd="now"
               retrieveQueries={mockRetrieveQueries}
+              onDataSourceChange={mockOnDataSourceChange}
               // @ts-ignore
               core={mockCoreWithHttp}
               depsStart={{} as any}
@@ -845,6 +890,7 @@ describe('QueryInsights Component', () => {
                 currStart="now-15m"
                 currEnd="now"
                 retrieveQueries={mockRetrieveQueries}
+                onDataSourceChange={mockOnDataSourceChange}
                 // @ts-ignore
                 core={mockCoreWithHttp}
                 depsStart={{} as any}
@@ -882,6 +928,7 @@ describe('QueryInsights Component', () => {
               currStart="now-15m"
               currEnd="now"
               retrieveQueries={mockRetrieveQueries}
+              onDataSourceChange={mockOnDataSourceChange}
               // @ts-ignore
               core={mockCoreWithHttp}
               depsStart={{} as any}
@@ -1002,6 +1049,7 @@ describe('QueryInsights - user-info column interactions', () => {
             currStart="now-15m"
             currEnd="now"
             retrieveQueries={mockRetrieveQueries}
+            onDataSourceChange={mockOnDataSourceChange}
             // @ts-ignore
             core={mockCoreWithHttp}
             depsStart={{} as any}
@@ -1093,7 +1141,7 @@ describe('QueryInsights - user-info column interactions', () => {
       const columnHeaders = within(mainTable).getAllByRole('columnheader');
       const headerCell = columnHeaders.find((h) => h.textContent?.includes(header));
       const sortButton = headerCell?.querySelector('button') ?? headerCell;
-      // eslint-disable-next-line no-await-in-loop
+
       await act(async () => {
         fireEvent.click(sortButton as HTMLElement);
       });
@@ -1147,6 +1195,7 @@ describe('QueryInsights - user-info column interactions', () => {
             currStart="now-15m"
             currEnd="now"
             retrieveQueries={mockRetrieveQueries}
+            onDataSourceChange={mockOnDataSourceChange}
             // @ts-ignore
             core={mockCoreWithHttp}
             depsStart={{} as any}

@@ -3,11 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useContext, useEffect, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   EuiBadge,
   EuiButton,
   EuiButtonEmpty,
+  EuiCallOut,
   EuiCodeBlock,
   EuiDescriptionList,
   EuiFlexGrid,
@@ -24,13 +25,25 @@ import { AppMountParameters, CoreStart } from 'opensearch-dashboards/public';
 import { DataSourceManagementPluginSetup } from 'src/plugins/data_source_management/public';
 import { Duration } from 'luxon';
 import { filesize } from 'filesize';
-import { RichLiveQueryRecord, TaskDetailRecord, FinishedQueryRecord } from '../../../types/types';
+import {
+  RichLiveQueryRecord,
+  TaskDetailRecord,
+  FinishedQueryRecord,
+  LiveSearchQueryResponse,
+} from '../../../types/types';
 import { retrieveLiveQueries } from '../../../common/utils/QueryUtils';
+import {
+  QUERY_INSIGHTS_FINISHED_QUERIES_ACCESS_DENIED_TITLE,
+  QUERY_INSIGHTS_FINISHED_QUERIES_ACCESS_DENIED_DESCRIPTION,
+} from '../../../common/constants';
 import { API_ENDPOINTS } from '../../../common/utils/apiendpoints';
 import { DataSourceContext, QUERY_INSIGHTS } from '../TopNQueries/TopNQueries';
 import { QueryInsightsDashboardsPluginStartDependencies } from '../../types';
 import { QueryInsightsDataSourceMenu } from '../../components/DataSourcePicker';
 import { PageHeader } from '../../components/PageHeader';
+import { QueryInsightsAccessDenied } from '../../components/QueryInsightsAccessDenied';
+import { isForbiddenError } from '../../../common/utils/ErrorUtils';
+import { getDataSourceFromUrl } from '../../utils/datasource-utils';
 
 const PanelItem = ({ label, value }: { label: string; value: string | number }) => (
   <EuiFlexItem>
@@ -76,30 +89,103 @@ const TaskDetail = ({
   const [liveTask, setLiveTask] = useState<RichLiveQueryRecord | null>(null);
   const [finishedTask, setFinishedTask] = useState<FinishedQueryRecord | null>(null);
   const [loading, setLoading] = useState(true);
+  const [accessDenied, setAccessDenied] = useState(false);
+  const [finishedQueriesDenied, setFinishedQueriesDenied] = useState(false);
   const history = useHistory();
   const { dataSource, setDataSource } = useContext(DataSourceContext)!;
+  const selectedDataSourceId = useRef(dataSource?.id);
+  const selectedTaskId = useRef(taskId);
+  const latestTaskRequestId = useRef(0);
+  selectedDataSourceId.current = dataSource?.id;
+  selectedTaskId.current = taskId;
 
   const fetchTask = useCallback(async () => {
+    const requestDataSourceId = dataSource?.id;
+    const requestTaskId = taskId;
+    if (
+      requestDataSourceId !== selectedDataSourceId.current ||
+      requestTaskId !== selectedTaskId.current
+    ) {
+      return;
+    }
+
+    const requestId = ++latestTaskRequestId.current;
+    const isCurrentRequest = () =>
+      requestId === latestTaskRequestId.current &&
+      requestDataSourceId === selectedDataSourceId.current &&
+      requestTaskId === selectedTaskId.current;
+
     setLoading(true);
     try {
-      const response = await retrieveLiveQueries(core, dataSource?.id, undefined, true);
+      let response: LiveSearchQueryResponse;
+      let deniedFinishedQueries = false;
+      try {
+        response = await retrieveLiveQueries(core, requestDataSourceId, undefined, true);
+      } catch (error) {
+        if (!isForbiddenError(error) || !isCurrentRequest()) {
+          throw error;
+        }
+        // The backend reads finished queries as the caller and fails the whole request when that
+        // permission is missing. Ask once more for the live queries alone.
+        response = await retrieveLiveQueries(core, requestDataSourceId, undefined, false);
+        deniedFinishedQueries = true;
+      }
+      if (!isCurrentRequest()) {
+        return;
+      }
+
       const liveQueries = response?.response?.live_queries || [];
       const finishedQueries = response?.response?.finished_queries || [];
 
-      const foundLive = liveQueries.find((q) => q.id === taskId);
-      const foundFinished = finishedQueries.find((q) => q.id === taskId);
+      const foundLive = liveQueries.find((q) => q.id === requestTaskId);
+      const foundFinished = finishedQueries.find((q) => q.id === requestTaskId);
 
       setLiveTask(foundLive || null);
       setFinishedTask(foundFinished || null);
-    } catch (e) {
-      console.error('Failed to fetch task details:', e);
+      setFinishedQueriesDenied(deniedFinishedQueries);
+      setAccessDenied(false);
+    } catch (error) {
+      if (!isCurrentRequest()) {
+        return;
+      }
+      if (isForbiddenError(error)) {
+        setLiveTask(null);
+        setFinishedTask(null);
+        setAccessDenied(true);
+      } else {
+        console.error('Failed to fetch task details:', error);
+      }
+    } finally {
+      if (isCurrentRequest()) {
+        setLoading(false);
+      }
     }
-    setLoading(false);
   }, [core, dataSource?.id, taskId]);
 
   useEffect(() => {
     fetchTask();
   }, [fetchTask]);
+
+  useEffect(
+    () => () => {
+      latestTaskRequestId.current += 1;
+    },
+    []
+  );
+
+  const handleDataSourceChange = useCallback(() => {
+    // The picker writes the reported data source to the URL before calling this. When it is the
+    // one this page already shows, only the URL was behind, so keep the task request.
+    if ((getDataSourceFromUrl().id ?? '') === (selectedDataSourceId.current ?? '')) {
+      return;
+    }
+    latestTaskRequestId.current += 1;
+    setLiveTask(null);
+    setFinishedTask(null);
+    setAccessDenied(false);
+    setFinishedQueriesDenied(false);
+    setLoading(true);
+  }, []);
 
   useEffect(() => {
     core.chrome.setBreadcrumbs([
@@ -204,7 +290,7 @@ const TaskDetail = ({
         setDataSource={setDataSource}
         selectedDataSource={dataSource}
         onManageDataSource={() => {}}
-        onSelectedDataSource={fetchTask}
+        onSelectedDataSource={handleDataSourceChange}
         dataSourcePickerReadOnly={true}
       />
       <EuiFlexGroup justifyContent="flexEnd" gutterSize="s">
@@ -250,7 +336,27 @@ const TaskDetail = ({
         </EuiTitle>
       )}
 
-      {!loading && !liveTask && !finishedTask && (
+      {!loading && accessDenied && (
+        <QueryInsightsAccessDenied dataTestSubj="taskDetailsAccessDenied" />
+      )}
+
+      {!loading && !accessDenied && finishedQueriesDenied && (
+        <>
+          {/* eslint-disable-next-line @elastic/eui/callout-announce-on-mount -- not an OUI prop */}
+          <EuiCallOut
+            title={QUERY_INSIGHTS_FINISHED_QUERIES_ACCESS_DENIED_TITLE}
+            color="warning"
+            iconType="alert"
+            size="s"
+            data-test-subj="taskDetailsFinishedQueriesAccessDenied"
+          >
+            <p>{QUERY_INSIGHTS_FINISHED_QUERIES_ACCESS_DENIED_DESCRIPTION}</p>
+          </EuiCallOut>
+          <EuiSpacer size="m" />
+        </>
+      )}
+
+      {!loading && !accessDenied && !liveTask && !finishedTask && (
         <EuiPanel>
           <EuiTitle size="s">
             <h2>Task not found</h2>
