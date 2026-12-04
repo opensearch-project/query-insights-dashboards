@@ -335,7 +335,10 @@ export const TaskDetailFlyout: React.FC<Props> = ({
             <PanelItem label="Time Elapsed" value={`${task.total_latency_millis} ms`} />
             <PanelItem label="CPU Usage" value={formatCpu(task.total_cpu_nanos)} />
             <PanelItem label="Memory Usage" value={formatMem(task.total_memory_bytes)} />
-            {totalShards != null && <PanelItem label="Total Shards" value={totalShards} />}
+            {/* A PPL query's shards are its searches', as Query details leaves them out. */}
+            {!isPpl && totalShards != null && (
+              <PanelItem label="Total Shards" value={totalShards} />
+            )}
           </EuiFlexGrid>
         </EuiPanel>
 
