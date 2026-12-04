@@ -1,0 +1,121 @@
+/*
+ * Copyright OpenSearch Contributors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState } from 'react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import '@testing-library/jest-dom';
+import {
+  DynamicSearchBar,
+  evaluateExpression,
+  FieldDef,
+  parseExpression,
+} from './DynamicSearchBar';
+import { parseBytes } from '../../common/utils/MetricUtils';
+import { SearchQueryRecord } from '../../types/types';
+
+const GB = 1024 ** 3;
+
+const FIELDS: FieldDef[] = [
+  {
+    label: 'Memory',
+    key: 'memory',
+    accessor: (q) => q.measurements?.memory?.number,
+    type: 'number',
+    unit: 'B',
+    parse: parseBytes,
+  },
+  {
+    label: 'Latency',
+    key: 'latency',
+    accessor: (q) => q.measurements?.latency?.number,
+    type: 'number',
+    unit: 'ms',
+  },
+];
+
+const fieldMap = new Map(FIELDS.map((f) => [f.key, f]));
+
+const record = (memoryBytes: number, latencyMillis: number) =>
+  ({
+    measurements: {
+      memory: { number: memoryBytes, count: 1 },
+      latency: { number: latencyMillis, count: 1 },
+    },
+  }) as unknown as SearchQueryRecord;
+
+// 50 GB and 1 KB of memory.
+const big = record(50 * GB, 40);
+const small = record(1024, 120);
+
+const matches = (expression: string, query: SearchQueryRecord) =>
+  evaluateExpression(query, parseExpression(expression), fieldMap);
+
+describe('evaluateExpression', () => {
+  describe('a number field that reads units', () => {
+    it('compares a value with a unit as bytes', () => {
+      // Read as 40 bytes, both would match.
+      expect(matches('memory > 40GB', big)).toBe(true);
+      expect(matches('memory > 40GB', small)).toBe(false);
+      expect(matches('memory < 512KB', small)).toBe(true);
+      expect(matches('memory <= 1 KB', small)).toBe(true);
+    });
+
+    it('still reads a bare number as bytes', () => {
+      expect(matches('memory > 1023', small)).toBe(true);
+      expect(matches('memory > 1024', small)).toBe(false);
+      expect(matches('memory = 1024', small)).toBe(true);
+    });
+
+    it('reads units in both bounds of a between', () => {
+      for (const range of ['(40GB, 60GB)', '(40 GB, 60 GB)', '40GB..60GB', '40GB 60GB']) {
+        expect(matches(`memory between ${range}`, big)).toBe(true);
+        expect(matches(`memory between ${range}`, small)).toBe(false);
+      }
+    });
+
+    it('matches nothing for a value it cannot read', () => {
+      expect(matches('memory > lots', big)).toBe(false);
+      expect(matches('memory between (40GB, lots)', big)).toBe(false);
+    });
+  });
+
+  it('reads a between the same way for a field without units', () => {
+    for (const range of ['(100, 200)', '100..200', '100,200', '100 200']) {
+      expect(matches(`latency between ${range}`, small)).toBe(true);
+      expect(matches(`latency between ${range}`, big)).toBe(false);
+    }
+    expect(matches('latency > 100', small)).toBe(true);
+  });
+});
+
+describe('DynamicSearchBar suggestions', () => {
+  const SearchBar = () => {
+    const [value, setValue] = useState('');
+    return (
+      <DynamicSearchBar fields={FIELDS} queries={[big, small]} value={value} onChange={setValue} />
+    );
+  };
+
+  const type = (text: string) =>
+    fireEvent.change(screen.getByLabelText('Dynamic search bar'), { target: { value: text } });
+
+  it('offers AND and OR once both bounds of a between with units are typed', () => {
+    render(<SearchBar />);
+
+    type('memory between (40GB, 60GB)');
+
+    expect(screen.getByText('AND')).toBeInTheDocument();
+    expect(screen.getByText('OR')).toBeInTheDocument();
+  });
+
+  it('offers values while a between has one bound', () => {
+    render(<SearchBar />);
+
+    type('memory between (40GB, ');
+
+    expect(screen.queryByText('AND')).not.toBeInTheDocument();
+    expect(screen.getByText('1024')).toBeInTheDocument();
+  });
+});

@@ -868,6 +868,26 @@ describe('QueryInsights Component', () => {
       });
     });
 
+    it('filters by memory in the units the column shows', async () => {
+      mockHttp.get.mockResolvedValue({ workload_groups: [] });
+      await act(async () => {
+        renderQueryInsights();
+      });
+
+      // The queries used 200 KB, 166.33 KB and 79.3 KB: only the first is above 190 KB, though
+      // all are above 190 bytes.
+      const searchInput = screen.getByPlaceholderText('e.g. latency >= 100 AND type = query');
+      await act(async () => {
+        fireEvent.change(searchInput, { target: { value: 'type = query AND memory > 190KB' } });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('a2e1c822-3e3c-4d1b-adb2-258e04f96f78')).toBeInTheDocument();
+        expect(screen.queryByText('a2e1c822-3e3c-4d1b-adb2-9f73af094b43')).not.toBeInTheDocument();
+        expect(screen.queryByText('7cd4c7f1-3803-4c5e-a41c-258e04f96f78')).not.toBeInTheDocument();
+      });
+    });
+
     it('filters by wlm_group_id in free-text search', async () => {
       mockHttp.get.mockResolvedValue({ workload_groups: [] });
       await act(async () => {

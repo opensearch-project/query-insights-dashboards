@@ -1377,6 +1377,39 @@ describe('InflightQueries - DynamicSearchBar filtering', () => {
     });
   });
 
+  it('filters by memory in the units the column shows', async () => {
+    const core = makeCore();
+    mockLiveQueries(multiQueryPayload);
+    render(
+      withDataSource(
+        <InflightQueries
+          core={core}
+          depsStart={
+            { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
+          }
+          params={{} as any}
+          dataSourceManagement={undefined}
+        />
+      )
+    );
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+    await waitFor(() => {
+      expect(screen.getAllByText('task-node1:100').length).toBeGreaterThanOrEqual(1);
+    });
+    // 4 KB, 8 KB and 2 KB of memory: only the second is above 5 KB, though all are above 5 bytes.
+    const searchInput = screen.getByLabelText('Dynamic search bar');
+    await act(async () => {
+      fireEvent.change(searchInput, { target: { value: 'memory > 5KB' } });
+    });
+    await waitFor(() => {
+      expect(screen.getAllByText('task-node2:200').length).toBeGreaterThanOrEqual(1);
+      expect(screen.queryByText('task-node1:100')).not.toBeInTheDocument();
+      expect(screen.queryByText('task-node1:300')).not.toBeInTheDocument();
+    });
+  });
+
   it('filters by index in free-text search', async () => {
     const core = makeCore();
     mockLiveQueries(multiQueryPayload);
