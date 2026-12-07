@@ -495,9 +495,14 @@ describe('Query Insights — Dynamic Columns (GROUP ONLY fixture)', () => {
   });
 
   it('renders no status badges in group-only view', () => {
-    cy.get('.euiTableRow').each(($row) => {
-      cy.wrap($row).find('.euiBadge').should('not.exist');
-    });
+    // A group row's only badge is its Query Source: DSL, as the fixture's groups have no
+    // query_source.
+    cy.get('.euiBasicTable')
+      .last()
+      .find('.euiTableRow')
+      .each(($row) => {
+        cy.wrap($row).find('.euiBadge').should('have.length', 1).and('have.text', 'DSL');
+      });
   });
 });
 
