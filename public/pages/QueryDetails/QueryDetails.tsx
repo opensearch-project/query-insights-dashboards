@@ -6,8 +6,6 @@
 import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import ReactECharts from 'echarts-for-react';
 import {
-  EuiBadge,
-  EuiBasicTableColumn,
   EuiButton,
   EuiInMemoryTable,
   EuiCodeBlock,
@@ -27,19 +25,11 @@ import { DataSourceManagementPluginSetup } from 'src/plugins/data_source_managem
 import { Task } from '../../../types/types';
 import QuerySummary from './Components/QuerySummary';
 import { DataSourceContext, QUERY_INSIGHTS } from '../TopNQueries/TopNQueries';
-import { ChildSearch, SearchQueryRecord } from '../../../types/types';
+import { SearchQueryRecord } from '../../../types/types';
 import { PageHeader } from '../../components/PageHeader';
 import { QueryInsightsDashboardsPluginStartDependencies } from '../../types';
 import { retrieveQueryById } from '../../../common/utils/QueryUtils';
-import { calculateMemory, calculateMetric } from '../../../common/utils/MetricUtils';
-import {
-  CPU_TIME,
-  INDICES,
-  LATENCY,
-  MEMORY_USAGE,
-  TIMESTAMP,
-  TOTAL_SHARDS,
-} from '../../../common/constants';
+import { recordedSearchColumns } from '../../utils/recorded-search-columns';
 import { QueryInsightsDataSourceMenu } from '../../components/DataSourcePicker';
 import { formatQueryDisplay, isDslQuery } from '../../utils/query-formatter-utils';
 import { getDataSourceFromUrl } from '../../utils/datasource-utils';
@@ -223,49 +213,8 @@ const QueryDetails = ({
     </EuiFlexGrid>
   );
 
-  // The searches a SQL/PPL query ran, as its record lists them.
-  const searchColumns: Array<EuiBasicTableColumn<ChildSearch>> = [
-    {
-      field: 'timestamp',
-      name: TIMESTAMP,
-      render: (timestamp: number) => convertTime(timestamp),
-      sortable: true,
-    },
-    {
-      field: 'indices',
-      name: INDICES,
-      render: (indices: string[]) => (indices || []).join(', ') || '-',
-    },
-    {
-      field: 'latency_millis',
-      name: LATENCY,
-      render: (millis: number) => calculateMetric(millis, 1, 'ms'),
-      sortable: true,
-    },
-    {
-      field: 'cpu_nanos',
-      name: CPU_TIME,
-      render: (nanos: number) => calculateMetric(nanos, 1, 'ms', 1000000),
-      sortable: true,
-    },
-    {
-      field: 'memory_bytes',
-      name: MEMORY_USAGE,
-      render: (bytes: number) => calculateMemory(bytes, 1),
-      sortable: true,
-    },
-    {
-      field: 'total_shards',
-      name: TOTAL_SHARDS,
-    },
-    {
-      field: 'failed',
-      name: 'Status',
-      render: (failed: boolean) => (
-        <EuiBadge color={failed ? 'danger' : 'success'}>{failed ? 'Failed' : 'Completed'}</EuiBadge>
-      ),
-    },
-  ];
+  // The searches a SQL/PPL query ran, as its record lists them, as the Live Queries flyout does.
+  const searchColumns = useMemo(() => recordedSearchColumns(convertTime), [convertTime]);
 
   const shardColumns = [
     {

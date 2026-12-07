@@ -2412,11 +2412,57 @@ describe('InflightQueries - PPL queries', () => {
     const searches = tableUnder(flyout.getByText('Searches'));
     expect(searches.getByText('qibig')).toBeInTheDocument();
     expect(searches.getByText('qibig_right')).toBeInTheDocument();
-    expect(searches.getByText('120')).toBeInTheDocument();
-    expect(searches.getByText('2.00')).toBeInTheDocument();
+    expect(searches.getByText('120.00 ms')).toBeInTheDocument();
+    expect(searches.getByText('2.00 ms')).toBeInTheDocument();
     expect(searches.getAllByText('Completed')).toHaveLength(2);
     // Their tasks have ended, so there are none to list.
     expect(flyout.queryByText('Shard Tasks')).not.toBeInTheDocument();
+  });
+
+  it("shows a finished PPL query's searches as Query details shows them", async () => {
+    await renderPage(
+      withFinishedPpl(
+        {
+          count: 1,
+          searches: [
+            {
+              timestamp: 1640995200100,
+              indices: ['logs-a', 'logs-b'],
+              total_shards: 3,
+              latency_millis: 41,
+              cpu_nanos: 2.5e6,
+              memory_bytes: 1536,
+              failed: true,
+            },
+          ],
+        },
+        { indices: ['logs-a', 'logs-b'] }
+      )
+    );
+
+    within(rowOf(FINISHED_ID)).getByText(FINISHED_ID).click();
+    const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    const searches = tableUnder(
+      within(title.closest('.euiFlyout') as HTMLElement).getByText('Searches')
+    );
+    // The same columns, formats and separator as Query details' Searches table.
+    for (const column of [
+      'Timestamp',
+      'Indices',
+      'Latency',
+      'CPU Time',
+      'Memory Usage',
+      'Total Shards',
+      'Status',
+    ]) {
+      expect(searches.getAllByText(column).length).toBeGreaterThanOrEqual(1);
+    }
+    expect(searches.getByText('logs-a, logs-b')).toBeInTheDocument();
+    expect(searches.getByText('41.00 ms')).toBeInTheDocument();
+    expect(searches.getByText('2.50 ms')).toBeInTheDocument();
+    expect(searches.getByText('1.5 KB')).toBeInTheDocument();
+    expect(searches.getByText('3')).toBeInTheDocument();
+    expect(searches.getByText('Failed')).toBeInTheDocument();
   });
 
   it('shows every index a finished PPL query read, as its flyout does', async () => {

@@ -10,7 +10,6 @@ import {
   EuiCodeBlock,
   EuiDescriptionList,
   EuiBadge,
-  EuiBasicTableColumn,
   EuiFlyout,
   EuiFlyoutBody,
   EuiFlyoutHeader,
@@ -31,6 +30,7 @@ import {
   TaskDetailRecord,
 } from '../../../types/types';
 import { QUERY_SOURCE_BADGE_COLORS, SEARCH_ACTION } from '../../utils/live-query-utils';
+import { recordedSearchColumns } from '../../utils/recorded-search-columns';
 
 const PanelItem = ({ label, value }: { label: string; value: string | number }) => (
   <EuiFlexItem>
@@ -43,6 +43,9 @@ const convertTime = (ms: number) => {
   const loc = date.toDateString().split(' ');
   return `${loc[1]} ${loc[2]}, ${loc[3]} @ ${date.toLocaleTimeString('en-US')}`;
 };
+
+// A finished PPL query's searches, as its entry lists them and as Query details shows them.
+const FINISHED_SEARCH_COLUMNS = recordedSearchColumns(convertTime);
 
 const formatCpu = (nanos: number) => {
   if (!nanos) return '-';
@@ -199,34 +202,6 @@ export const TaskDetailFlyout: React.FC<Props> = ({
     },
     { name: 'CPU Time (ms)', render: (t: TaskDetailRecord) => (t.cpu_nanos / 1e6).toFixed(2) },
     { name: 'Memory (bytes)', render: (t: TaskDetailRecord) => t.memory_bytes },
-  ];
-
-  // A finished PPL query's searches, as its entry lists them.
-  const finishedSearchColumns: Array<EuiBasicTableColumn<ChildSearch>> = [
-    {
-      field: 'timestamp',
-      name: 'Start Time',
-      sortable: true,
-      render: (timestamp: number) => convertTime(timestamp),
-    },
-    {
-      field: 'indices',
-      name: 'Indices',
-      render: (names: string[]) => (names || []).join(',') || '-',
-    },
-    { field: 'latency_millis', name: 'Latency (ms)', sortable: true },
-    {
-      field: 'cpu_nanos',
-      name: 'CPU Time (ms)',
-      sortable: true,
-      render: (nanos: number) => (nanos / 1e6).toFixed(2),
-    },
-    { field: 'memory_bytes', name: 'Memory (bytes)', sortable: true },
-    {
-      field: 'failed',
-      name: 'Status',
-      render: (failed: boolean) => (failed ? 'Failed' : 'Completed'),
-    },
   ];
 
   return (
@@ -438,7 +413,7 @@ export const TaskDetailFlyout: React.FC<Props> = ({
                   <EuiInMemoryTable
                     tableCaption="Searches this query ran"
                     items={listedSearches}
-                    columns={finishedSearchColumns}
+                    columns={FINISHED_SEARCH_COLUMNS}
                     sorting={true}
                     pagination={{ initialPageSize: 10, showPerPageOptions: false }}
                   />
