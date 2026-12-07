@@ -2507,6 +2507,30 @@ describe('InflightQueries - PPL queries', () => {
     expect(flyout.getByText('7')).toBeInTheDocument();
   });
 
+  it("shows N/A as a finished PPL query's search type, as while it ran", async () => {
+    // Search type is hidden by default.
+    localStorage.setItem(
+      'queryInsights_live_visibleColumns',
+      JSON.stringify({ search_type: true })
+    );
+    // A row's cell under Search type, without the column name EUI repeats in each cell.
+    const searchTypeOf = (id: string) => {
+      const row = rowOf(id);
+      const headers = Array.from((row.closest('table') as HTMLElement).querySelectorAll('th'));
+      const index = headers.findIndex((th) => th.textContent?.includes('Search type'));
+      return row.querySelectorAll('td')[index].querySelector('.euiTableCellContent')?.textContent;
+    };
+
+    // The entry carries the search type Query Insights records for a PPL query, its searches'.
+    await renderPage(withFinishedPpl(undefined, { search_type: 'query_then_fetch' }));
+    expect(searchTypeOf(PPL_ID)).toBe('N/A');
+    expect(searchTypeOf(FINISHED_ID)).toBe('N/A');
+    cleanup();
+
+    await renderPage(withFinishedSearch({ search_type: 'query_then_fetch' }));
+    expect(searchTypeOf(SEARCH_ID)).toBe('query_then_fetch');
+  });
+
   it('reads no index from a cut query text when the entry names them', async () => {
     await renderPage(
       withFinishedPpl(undefined, {

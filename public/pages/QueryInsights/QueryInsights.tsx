@@ -98,8 +98,15 @@ const INDICES_FIELD = 'indices';
 // SQL/PPL reporting, and groups of similar searches, carry no query_source.
 const querySourceOf = (q: SearchQueryRecord): string => q.query_source || 'DSL';
 
-// The workload group shown for a query that has none of its own, as Live Queries shows it.
-const NO_WLM_GROUP = 'N/A';
+// Shown for a SQL or PPL query where a column describes a search: its search type and total
+// shards, and its workload group unless it has one. Its searches each have their own, which its
+// details list. Live Queries shows a query without a workload group the same way.
+const NOT_APPLICABLE = 'N/A';
+
+// A record's own value of a field that describes a search, for filtering and sorting as the
+// table shows it: none for a SQL or PPL query, whose record carries its searches' values.
+const searchValueOf = <K extends 'search_type' | 'total_shards'>(q: SearchQueryRecord, field: K) =>
+  isDslQuery(q) ? q[field] : undefined;
 
 // Whether a record is a PPL query or a DSL search. It depends on nothing in the component.
 const QUERY_SOURCE_COLUMN: Array<EuiBasicTableColumn<SearchQueryRecord> & { id?: string }> = [
@@ -460,12 +467,17 @@ const QueryInsights = ({
       },
       { label: 'Timestamp', key: 'timestamp', accessor: (q) => q.timestamp, type: 'number' },
       { label: 'Indices', key: 'indices', accessor: (q) => q.indices, type: 'array' },
-      { label: 'Search Type', key: 'search_type', accessor: (q) => q.search_type, type: 'string' },
+      {
+        label: 'Search Type',
+        key: 'search_type',
+        accessor: (q) => searchValueOf(q, 'search_type'),
+        type: 'string',
+      },
       { label: 'Node ID', key: 'node_id', accessor: (q) => q.node_id, type: 'string' },
       {
         label: 'Total Shards',
         key: 'total_shards',
-        accessor: (q) => q.total_shards,
+        accessor: (q) => searchValueOf(q, 'total_shards'),
         type: 'number',
       },
       {
@@ -728,12 +740,14 @@ const QueryInsights = ({
           <span>
             {q.group_by === 'SIMILARITY' ? (
               <EuiBadge color="hollow">Aggregated</EuiBadge>
-            ) : (
+            ) : isDslQuery(q) ? (
               (st || '').replaceAll('_', ' ')
+            ) : (
+              NOT_APPLICABLE
             )}
           </span>
         ),
-        sortable: true,
+        sortable: (q: SearchQueryRecord) => searchValueOf(q, 'search_type'),
         truncateText: true,
       },
       {
@@ -826,7 +840,7 @@ const QueryInsights = ({
                   return <EuiBadge color="hollow">Aggregated</EuiBadge>;
                 // A SQL or PPL query has no workload group of its own: its searches each have
                 // theirs, which its details list. Shown as Live Queries shows a query without one.
-                if (!wlmGroupId && !isDslQuery(q)) return <span>{NO_WLM_GROUP}</span>;
+                if (!wlmGroupId && !isDslQuery(q)) return <span>{NOT_APPLICABLE}</span>;
                 const groupId = wlmGroupId || DEFAULT_WORKLOAD_GROUP;
                 const displayName =
                   groupId === DEFAULT_WORKLOAD_GROUP
@@ -866,10 +880,16 @@ const QueryInsights = ({
         name: TOTAL_SHARDS,
         render: (ts: number, q: SearchQueryRecord) => (
           <span>
-            {q.group_by === 'SIMILARITY' ? <EuiBadge color="hollow">Aggregated</EuiBadge> : ts}
+            {q.group_by === 'SIMILARITY' ? (
+              <EuiBadge color="hollow">Aggregated</EuiBadge>
+            ) : isDslQuery(q) ? (
+              ts
+            ) : (
+              NOT_APPLICABLE
+            )}
           </span>
         ),
-        sortable: true,
+        sortable: (q: SearchQueryRecord) => searchValueOf(q, 'total_shards'),
         truncateText: true,
       },
     ];
@@ -1081,7 +1101,7 @@ const QueryInsights = ({
           key = q.username || 'Unknown';
         } else {
           // As the WLM Group column labels a SQL or PPL query, which has no group of its own.
-          const wlmId = q.wlm_group_id || (isDslQuery(q) ? 'Unknown' : NO_WLM_GROUP);
+          const wlmId = q.wlm_group_id || (isDslQuery(q) ? 'Unknown' : NOT_APPLICABLE);
           key = wlmIdToNameMap[wlmId] || wlmId;
         }
         counts[key] = (counts[key] || 0) + 1;

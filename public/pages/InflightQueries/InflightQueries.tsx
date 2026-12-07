@@ -475,7 +475,9 @@ export const InflightQueries = ({
                     : '') || '-',
               query_source: fq.query_source || 'DSL',
               query_text: fq.query_source === 'PPL' ? fq.query_text : undefined,
-              search_type: fq.search_type || '-',
+              // A PPL query's entry carries its searches' search type. Its row showed N/A while
+              // it ran, and its flyout leaves the search type out.
+              search_type: fq.query_source === 'PPL' ? 'N/A' : fq.search_type || '-',
               coordinator_node: fq.node_id || '-',
               node_label: fq.node_id || '-',
               wlm_group: wlmDisplay,

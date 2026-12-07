@@ -498,6 +498,99 @@ describe('QueryInsights Component', () => {
       expect(within(chartPanel).queryByText('Unknown')).not.toBeInTheDocument();
     });
 
+    // As Query Insights records a PPL query: the default search type, and its searches' shards.
+    const pplWithSearchValues = { ...pplQuery, search_type: 'query_then_fetch', total_shards: 1 };
+    const searchWithValues = {
+      ...sampleQueries[0],
+      id: 'dsl-search',
+      group_by: 'NONE',
+      search_type: 'dfs_query_then_fetch',
+      total_shards: 3,
+    };
+    // Search Type and Total Shards are hidden by default.
+    const showSearchColumns = () =>
+      localStorage.setItem(
+        'queryInsights_topn_visibleColumns',
+        JSON.stringify({ search_type: true, total_shards: true })
+      );
+    const headerOf = (name: string) =>
+      within(mainTable())
+        .getAllByRole('columnheader')
+        .find((h) => h.textContent?.includes(name)) as HTMLElement;
+    // A row's cell under a column, without the column name EUI repeats in each cell.
+    const cellText = (id: string, column: string) => {
+      const index = within(mainTable()).getAllByRole('columnheader').indexOf(headerOf(column));
+      return rowOf(id).querySelectorAll('td')[index].querySelector('.euiTableCellContent')
+        ?.textContent;
+    };
+
+    it("shows N/A as a PPL query's search type and total shards", async () => {
+      showSearchColumns();
+      await act(async () => {
+        renderQueryInsights(['/'], [pplWithSearchValues, searchWithValues]);
+      });
+
+      await waitFor(() =>
+        expect(within(mainTable()).getByText('ppl-record-1')).toBeInTheDocument()
+      );
+      // They're its searches', which Query details leaves out for a PPL query.
+      expect(cellText('ppl-record-1', 'Search Type')).toBe('N/A');
+      expect(cellText('ppl-record-1', 'Total Shards')).toBe('N/A');
+      expect(cellText('dsl-search', 'Search Type')).toBe('dfs query then fetch');
+      expect(cellText('dsl-search', 'Total Shards')).toBe('3');
+    });
+
+    it('matches a PPL query by neither search type nor total shards', async () => {
+      const otherSearch = { ...sampleQueries[0], id: 'dsl-other', group_by: 'NONE' };
+      await act(async () => {
+        renderQueryInsights(['/'], [pplWithSearchValues, searchWithValues, otherSearch]);
+      });
+
+      // The PPL query's record has values both filters match.
+      const filters = {
+        'search_type = query_then_fetch': ['dsl-other'],
+        'total_shards >= 1': ['dsl-search', 'dsl-other'],
+      };
+      for (const [filter, matches] of Object.entries(filters)) {
+        await act(async () => {
+          fireEvent.change(screen.getByPlaceholderText('e.g. latency >= 100 AND type = query'), {
+            target: { value: filter },
+          });
+        });
+        await waitFor(() => {
+          for (const id of matches) expect(within(mainTable()).getByText(id)).toBeInTheDocument();
+          expect(within(mainTable()).queryByText('ppl-record-1')).not.toBeInTheDocument();
+        });
+      }
+    });
+
+    it('sorts a PPL query last by search type and by total shards', async () => {
+      showSearchColumns();
+      await act(async () => {
+        renderQueryInsights(['/'], [pplWithSearchValues, searchWithValues]);
+      });
+      await waitFor(() =>
+        expect(within(mainTable()).getByText('ppl-record-1')).toBeInTheDocument()
+      );
+      const rowIds = () =>
+        Array.from(mainTable().querySelectorAll('tbody tr')).map((tr) =>
+          tr.textContent?.includes('ppl-record-1') ? 'ppl-record-1' : 'dsl-search'
+        );
+      const sortBy = async (column: string) => {
+        await act(async () => {
+          fireEvent.click(headerOf(column).querySelector('button') ?? headerOf(column));
+        });
+      };
+
+      // By the record's values the PPL query would come first: 1 shard against 3, and
+      // query_then_fetch after dfs_query_then_fetch in descending order.
+      await sortBy('Total Shards');
+      expect(rowIds()).toEqual(['dsl-search', 'ppl-record-1']);
+      await sortBy('Search Type');
+      await sortBy('Search Type');
+      expect(rowIds()).toEqual(['dsl-search', 'ppl-record-1']);
+    });
+
     it('filters by query source', async () => {
       await act(async () => {
         renderQueryInsights(['/'], [pplQuery, ...sampleQueries]);
