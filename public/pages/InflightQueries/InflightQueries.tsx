@@ -458,7 +458,10 @@ export const InflightQueries = ({
                 ...fq.measurements,
                 // A finished entry is a Query Insights record, whose latency is in milliseconds.
                 // Running queries' rows carry nanoseconds, which the table and the flyout read.
-                latency: { number: (fq.measurements?.latency?.number || 0) * 1e6 },
+                latency: {
+                  ...fq.measurements?.latency,
+                  number: (fq.measurements?.latency?.number || 0) * 1e6,
+                },
                 cpu: fq.measurements?.cpu || { number: 0 },
                 memory: fq.measurements?.memory || { number: 0 },
               },
