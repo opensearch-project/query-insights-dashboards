@@ -184,4 +184,34 @@ describe('formatQueryDisplay', () => {
     const result = formatQueryDisplay(query);
     expect(result).toBe('{}');
   });
+
+  it('returns a PPL query text as written', () => {
+    const text = 'source=logs | where status = 500 | stats count() by host';
+    expect(formatQueryDisplay({ query_source: 'PPL', query_text: text } as SearchQueryRecord)).toBe(
+      text
+    );
+  });
+
+  it('marks a PPL query text cut to the max source length, as a cut source is', () => {
+    const text = 'source=logs | where status = 5';
+    expect(
+      formatQueryDisplay({
+        query_source: 'PPL',
+        query_text: text,
+        source_truncated: true,
+      } as SearchQueryRecord)
+    ).toBe(text + '\n...');
+  });
+
+  it('shows nothing, not null, for a search sent without a body', () => {
+    expect(formatQueryDisplay({ source: null } as unknown as SearchQueryRecord)).toBe('');
+    expect(formatQueryDisplay({ source: undefined } as unknown as SearchQueryRecord)).toBe('');
+  });
+
+  it('treats a record without a query source, or a DSL one, as a search', () => {
+    const source = '{"size":5}';
+    const expected = JSON.stringify({ size: 5 }, null, 2);
+    expect(formatQueryDisplay({ source } as SearchQueryRecord)).toBe(expected);
+    expect(formatQueryDisplay({ query_source: 'DSL', source } as SearchQueryRecord)).toBe(expected);
+  });
 });

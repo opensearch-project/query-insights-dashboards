@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { TaskDetailRecord } from '../../types/types';
+import { ChildSearch, TaskDetailRecord } from '../../types/types';
 
 /**
  * Action of the SQL plugin's PPL query task. Live Queries reports a running PPL query as one row
@@ -243,6 +243,19 @@ const splitIndices = (list: string): string[] =>
     .split(',')
     .map((name) => name.trim().replace(/^`|`$/g, ''))
     .filter((name) => name.length > 0);
+
+/**
+ * The indices a finished PPL query read: the ones its text names, then those of the searches its
+ * record lists, such as a join's right side.
+ */
+export const finishedPplIndices = (
+  queryText: string,
+  searches: Array<Pick<ChildSearch, 'indices'>> = []
+): string[] => {
+  const indices = new Set<string>(pplSourceIndices(queryText));
+  searches.forEach((search) => (search.indices || []).forEach((name) => indices.add(name)));
+  return Array.from(indices);
+};
 
 /**
  * The indices a running PPL query reads. The ones its text names come first, so the list stays

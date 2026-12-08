@@ -20,8 +20,27 @@
 
 import { SearchQueryRecord } from '../../types/types';
 
+/**
+ * Whether a record is a search. A PPL query the SQL plugin reports carries its query text in
+ * query_text, and has no search body in source.
+ */
+export const isDslQuery = (query: Pick<SearchQueryRecord, 'query_source'>): boolean =>
+  !query.query_source || query.query_source === 'DSL';
+
 export const formatQueryDisplay = (query: SearchQueryRecord | null): string => {
   if (!query) {
+    return '';
+  }
+  if (!isDslQuery(query)) {
+    if (typeof query.query_text !== 'string') {
+      return '';
+    }
+    // Text cut to the max source length is marked as a cut source is, so a copy of it isn't taken
+    // for the whole query.
+    return query.source_truncated ? query.query_text + '\n...' : query.query_text;
+  }
+  // A search sent without a body has no source on 3.0 to 3.4, which would show as "null".
+  if (query.source == null) {
     return '';
   }
   let parsedSource = query.source;

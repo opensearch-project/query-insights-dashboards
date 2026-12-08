@@ -19,6 +19,11 @@ export interface FieldDef {
   type: 'string' | 'number' | 'array' | 'boolean';
   /** Unit label for display (e.g., 'ms', 'B') */
   unit?: string;
+  /**
+   * Reads a typed value of a number field in the accessor's units, such as "40GB" as bytes.
+   * parseFloat when not set.
+   */
+  parse?: (value: string) => number;
 }
 
 const OPERATORS_BY_TYPE: Record<string, Array<{ label: string; description: string }>> = {
@@ -149,7 +154,7 @@ export function evaluateExpression(
     if (!fieldDef) return true; // unknown field, skip
 
     const rawValue = fieldDef.accessor(query);
-    return compareValues(rawValue, cond.operator, cond.value, fieldDef.type);
+    return compareValues(rawValue, cond.operator, cond.value, fieldDef.type, fieldDef.parse);
   });
 
   // Combine with conjunctions (default AND)
@@ -163,11 +168,24 @@ export function evaluateExpression(
   return result;
 }
 
+/**
+ * The two bounds of a between value: "(10, 100)", "10..100", "10,100" or "10 100". It's split at
+ * ".." or "," when it has one, so that a bound can carry a unit, as in "(1 GB, 2 GB)".
+ */
+function rangeBounds(value: string): string[] {
+  const cleaned = value.replace(/[()]/g, '').trim();
+  return cleaned
+    .split(/\.\.|,/.test(cleaned) ? /\.\.|,/ : /\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s);
+}
+
 function compareValues(
   rawValue: any,
   operator: string,
   targetStr: string,
-  fieldType: string
+  fieldType: string,
+  parse: (value: string) => number = parseFloat
 ): boolean {
   if (rawValue == null) return operator === '!=';
 
@@ -181,7 +199,7 @@ function compareValues(
 
   if (fieldType === 'number') {
     const numVal = typeof rawValue === 'number' ? rawValue : parseFloat(String(rawValue));
-    const numTarget = parseFloat(targetStr);
+    const numTarget = parse(targetStr);
     switch (operator) {
       case '=':
         return numVal === numTarget;
@@ -196,15 +214,10 @@ function compareValues(
       case '<=':
         return numVal <= numTarget;
       case 'between': {
-        // Format: "(10, 100)" or "10..100" or "10,100" or "10 100"
-        const cleaned = targetStr.replace(/[()]/g, '').trim();
-        const parts = cleaned
-          .split(/\.\.|,|\s+/)
-          .map((s) => s.trim())
-          .filter((s) => s);
+        const parts = rangeBounds(targetStr);
         if (parts.length === 2) {
-          const low = parseFloat(parts[0]);
-          const high = parseFloat(parts[1]);
+          const low = parse(parts[0]);
+          const high = parse(parts[1]);
           if (!isNaN(low) && !isNaN(high)) {
             return numVal >= low && numVal <= high;
           }
@@ -267,15 +280,15 @@ function detectPhase(
     const val = condMatch[3].trim();
     const op = condMatch[2].toLowerCase();
     const fieldName = condMatch[1].trim().split(/\s+/).pop()?.toLowerCase() || '';
-    // For between, check if we have two numbers
+    // For between, check if we have two numbers, read as the field reads them ("1GB")
     if (op === 'between') {
-      const cleaned = val.replace(/[()]/g, '').trim();
-      const nums = cleaned.split(/\.\.|,|\s+/).filter((s) => s && !isNaN(Number(s)));
+      const fieldDef = fieldMap.get(fieldName);
+      const read = fieldDef?.parse ?? Number;
+      const nums = rangeBounds(val).filter((s) => !isNaN(read(s)));
       if (nums.length >= 2) {
         return { phase: 'conjunction', partial: '' };
       }
       // Only one number typed — suggest second value
-      const fieldDef = fieldMap.get(fieldName);
       return { phase: 'value', currentField: fieldDef, partial: '' };
     }
     // Full condition exists at end — suggest conjunction

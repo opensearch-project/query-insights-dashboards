@@ -51,7 +51,12 @@ import {
   BACKEND_ROLES,
   CHART_COLORS,
 } from '../../../common/constants';
-import { calculateMetric, calculateMetricNumber } from '../../../common/utils/MetricUtils';
+import {
+  calculateMemory,
+  calculateMetric,
+  calculateMetricNumber,
+  parseBytes,
+} from '../../../common/utils/MetricUtils';
 import { getOpaqueId } from '../../../common/utils/QueryUtils';
 import { parseDateString } from '../../../common/utils/DateUtils';
 import { QueryInsightsDataSourceMenu } from '../../components/DataSourcePicker';
@@ -79,6 +84,8 @@ import { DEFAULT_WORKLOAD_GROUP } from '../../../common/constants';
 import { useColumnVisibility, ColumnDef } from '../../hooks/useColumnVisibility';
 import { ColumnVisibilityPopover } from '../../components/ColumnVisibilityPopover';
 import { getSecurityPluginStatus, SecurityPluginStatus } from '../../utils/datasource-utils';
+import { QUERY_SOURCE_BADGE_COLORS } from '../../utils/live-query-utils';
+import { isDslQuery } from '../../utils/query-formatter-utils';
 
 // --- constants for field names and defaults ---
 const TIMESTAMP_FIELD = 'timestamp';
@@ -86,6 +93,34 @@ const LATENCY_FIELD = 'measurements.latency';
 const CPU_FIELD = 'measurements.cpu';
 const MEMORY_FIELD = 'measurements.memory';
 const INDICES_FIELD = 'indices';
+
+// A record's language: PPL for a query the SQL plugin reported, else DSL. Records from before
+// SQL/PPL reporting, and groups of similar searches, carry no query_source.
+const querySourceOf = (q: SearchQueryRecord): string => q.query_source || 'DSL';
+
+// Shown for a SQL or PPL query where a column describes a search: its search type and total
+// shards, and its workload group unless it has one. Its searches each have their own, which its
+// details list. Live Queries shows a query without a workload group the same way.
+const NOT_APPLICABLE = 'N/A';
+
+// A record's own value of a field that describes a search, for filtering and sorting as the
+// table shows it: none for a SQL or PPL query, whose record carries its searches' values.
+const searchValueOf = <K extends 'search_type' | 'total_shards'>(q: SearchQueryRecord, field: K) =>
+  isDslQuery(q) ? q[field] : undefined;
+
+// Whether a record is a PPL query or a DSL search. It depends on nothing in the component.
+const QUERY_SOURCE_COLUMN: Array<EuiBasicTableColumn<SearchQueryRecord> & { id?: string }> = [
+  {
+    id: 'query_source',
+    name: 'Query Source',
+    render: (q: SearchQueryRecord) => {
+      const source = querySourceOf(q);
+      return <EuiBadge color={QUERY_SOURCE_BADGE_COLORS[source] ?? 'hollow'}>{source}</EuiBadge>;
+    },
+    sortable: (q: SearchQueryRecord) => querySourceOf(q),
+    truncateText: true,
+  },
+];
 const SEARCH_TYPE_FIELD = 'search_type';
 const NODE_ID_FIELD = 'node_id';
 const TOTAL_SHARDS_FIELD = 'total_shards';
@@ -198,6 +233,7 @@ const QueryInsights = ({
     const defs: ColumnDef[] = [
       { id: 'id', label: 'ID', pinned: true },
       { id: 'type', label: 'Type' },
+      { id: 'query_source', label: 'Query Source' },
       { id: 'query_count', label: 'Query Count' },
       { id: 'timestamp', label: 'Timestamp' },
       ...(statusSupported ? [{ id: 'status', label: 'Status' }] : []),
@@ -390,6 +426,12 @@ const QueryInsights = ({
         type: 'string',
       },
       {
+        label: 'Query Source',
+        key: 'query_source',
+        accessor: (q) => querySourceOf(q),
+        type: 'string',
+      },
+      {
         label: 'Latency',
         key: 'latency',
         accessor: (q) => q.measurements?.latency?.number,
@@ -410,6 +452,8 @@ const QueryInsights = ({
         accessor: (q) => q.measurements?.memory?.number,
         type: 'number',
         unit: 'B',
+        // In the units the column shows, such as 40GB; a bare number is bytes.
+        parse: parseBytes,
       },
       {
         label: 'Query Count',
@@ -423,12 +467,17 @@ const QueryInsights = ({
       },
       { label: 'Timestamp', key: 'timestamp', accessor: (q) => q.timestamp, type: 'number' },
       { label: 'Indices', key: 'indices', accessor: (q) => q.indices, type: 'array' },
-      { label: 'Search Type', key: 'search_type', accessor: (q) => q.search_type, type: 'string' },
+      {
+        label: 'Search Type',
+        key: 'search_type',
+        accessor: (q) => searchValueOf(q, 'search_type'),
+        type: 'string',
+      },
       { label: 'Node ID', key: 'node_id', accessor: (q) => q.node_id, type: 'string' },
       {
         label: 'Total Shards',
         key: 'total_shards',
-        accessor: (q) => q.total_shards,
+        accessor: (q) => searchValueOf(q, 'total_shards'),
         type: 'number',
       },
       {
@@ -691,12 +740,14 @@ const QueryInsights = ({
           <span>
             {q.group_by === 'SIMILARITY' ? (
               <EuiBadge color="hollow">Aggregated</EuiBadge>
-            ) : (
+            ) : isDslQuery(q) ? (
               (st || '').replaceAll('_', ' ')
+            ) : (
+              NOT_APPLICABLE
             )}
           </span>
         ),
-        sortable: true,
+        sortable: (q: SearchQueryRecord) => searchValueOf(q, 'search_type'),
         truncateText: true,
       },
       {
@@ -787,6 +838,9 @@ const QueryInsights = ({
               render: (wlmGroupId: string, q: SearchQueryRecord) => {
                 if (q.group_by === 'SIMILARITY')
                   return <EuiBadge color="hollow">Aggregated</EuiBadge>;
+                // A SQL or PPL query has no workload group of its own: its searches each have
+                // theirs, which its details list. Shown as Live Queries shows a query without one.
+                if (!wlmGroupId && !isDslQuery(q)) return <span>{NOT_APPLICABLE}</span>;
                 const groupId = wlmGroupId || DEFAULT_WORKLOAD_GROUP;
                 const displayName =
                   groupId === DEFAULT_WORKLOAD_GROUP
@@ -826,10 +880,16 @@ const QueryInsights = ({
         name: TOTAL_SHARDS,
         render: (ts: number, q: SearchQueryRecord) => (
           <span>
-            {q.group_by === 'SIMILARITY' ? <EuiBadge color="hollow">Aggregated</EuiBadge> : ts}
+            {q.group_by === 'SIMILARITY' ? (
+              <EuiBadge color="hollow">Aggregated</EuiBadge>
+            ) : isDslQuery(q) ? (
+              ts
+            ) : (
+              NOT_APPLICABLE
+            )}
           </span>
         ),
-        sortable: true,
+        sortable: (q: SearchQueryRecord) => searchValueOf(q, 'total_shards'),
         truncateText: true,
       },
     ];
@@ -874,11 +934,9 @@ const QueryInsights = ({
         field: MEMORY_FIELD as keyof SearchQueryRecord,
         name: memHeader,
         render: (_: any, q: SearchQueryRecord) =>
-          calculateMetric(
+          calculateMemory(
             q.measurements?.memory?.number,
             q.measurements?.memory?.count,
-            'B',
-            1,
             METRIC_DEFAULT_MSG
           ),
         sortable: (q: SearchQueryRecord) =>
@@ -892,6 +950,7 @@ const QueryInsights = ({
   const defaultColumns = useMemo(
     () => [
       ...baseColumns,
+      ...QUERY_SOURCE_COLUMN,
       ...querycountColumn,
       ...timestampColumn,
       ...(statusSupported ? statusColumn : []),
@@ -909,13 +968,14 @@ const QueryInsights = ({
     ]
   );
   const groupTypeColumns = useMemo(
-    () => [...baseColumns, ...querycountColumn, ...metricColumns],
+    () => [...baseColumns, ...QUERY_SOURCE_COLUMN, ...querycountColumn, ...metricColumns],
     [baseColumns, querycountColumn, metricColumns]
   );
 
   const queryTypeColumns = useMemo(
     () => [
       ...baseColumns,
+      ...QUERY_SOURCE_COLUMN,
       ...timestampColumn,
       ...(statusSupported ? statusColumn : []),
       ...metricColumns,
@@ -1040,7 +1100,8 @@ const QueryInsights = ({
         } else if (chartGroupBy === 'username') {
           key = q.username || 'Unknown';
         } else {
-          const wlmId = q.wlm_group_id || 'Unknown';
+          // As the WLM Group column labels a SQL or PPL query, which has no group of its own.
+          const wlmId = q.wlm_group_id || (isDslQuery(q) ? 'Unknown' : NOT_APPLICABLE);
           key = wlmIdToNameMap[wlmId] || wlmId;
         }
         counts[key] = (counts[key] || 0) + 1;
