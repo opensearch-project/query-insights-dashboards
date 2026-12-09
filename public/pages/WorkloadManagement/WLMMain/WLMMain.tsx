@@ -363,6 +363,8 @@ export const WorkloadManagementMain = ({
       tooltip: {
         trigger: 'axis',
         className: 'echarts-tooltip',
+        // Render the tooltip on the page body so the table's scroll container does not clip it
+        appendTo: 'body',
         formatter: (currentParams: any[]) => {
           const currentBox = currentParams.find((p) => p.seriesType === 'boxplot');
           let tooltip = '';
@@ -534,12 +536,13 @@ export const WorkloadManagementMain = ({
       name: <EuiText size="m">Workload group name</EuiText>,
       sortable: true,
       // Table cells break text anywhere by default, which splits names like
-      // DEFAULT_WORKLOAD_GROUP mid-word. Only wrap at normal break points.
+      // DEFAULT_WORKLOAD_GROUP mid-word. The class keeps names whole in the desktop table,
+      // which scrolls sideways instead. See index.scss.
       render: (name: string) => (
         <EuiLink
           onClick={() => history.push(`/wlm-details?name=${name}`)}
           color="primary"
-          style={{ wordBreak: 'normal' }}
+          className="qiWlmTable__groupName"
         >
           {name}
         </EuiLink>
@@ -763,8 +766,10 @@ export const WorkloadManagementMain = ({
             <EuiSpacer size="m" />
             {/* Size columns to their content and scroll sideways on narrow screens. With the
                 default fixed layout every column gets the same width, so the usage charts
-                overflow into the next column. */}
-            <div style={{ overflowX: 'auto' }}>
+                overflow into the next column. The padding and matching negative margin keep
+                the pagination's negative flex gutter inside the scroll box, so the table only
+                scrolls when it is wider than the panel. */}
+            <div style={{ overflowX: 'auto', padding: 12, margin: -12 }}>
               <EuiBasicTable<WorkloadGroupData>
                 data-testid="workload-table"
                 tableLayout="auto"

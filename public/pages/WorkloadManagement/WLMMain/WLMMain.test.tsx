@@ -165,7 +165,12 @@ describe('WorkloadManagementMain', () => {
     const tableWrapper = screen.getByTestId('workload-table');
     expect(tableWrapper.querySelector('table')?.className).toMatch(/(eui|oui)Table--auto/);
     expect(tableWrapper.parentElement).toHaveStyle({ overflowX: 'auto' });
-    expect(screen.getByText('Group One')).toHaveStyle({ wordBreak: 'normal' });
+    expect(tableWrapper.parentElement?.closest('.euiFlexItem, .ouiFlexItem')).toHaveStyle({
+      minWidth: '0',
+    });
+    expect(screen.getByText('Group One')).toHaveClass('qiWlmTable__groupName');
+    expect(capturedOptions.length).toBeGreaterThan(0);
+    capturedOptions.forEach((option) => expect(option.tooltip.appendTo).toBe('body'));
 
     const usageLabels = Array.from(
       tableWrapper.querySelectorAll('td .euiText, td .ouiText')
