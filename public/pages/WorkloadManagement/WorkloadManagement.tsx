@@ -15,6 +15,7 @@ import { WLMCreate } from './WLMCreate/WLMCreate';
 import { QueryInsightsDashboardsPluginStartDependencies } from '../../types';
 import { getDataSourceFromUrl, isWLMDataSourceCompatible } from '../../utils/datasource-utils';
 import { sharedDataSourceState } from '../../shared-state';
+import { WLMDataSourceMenu } from '../../components/DataSourcePicker';
 
 export const WLM_MAIN = '/workloadManagement';
 export const WLM_DETAILS = '/wlm-details';
@@ -40,9 +41,16 @@ export const WorkloadManagement = ({
   dataSourceManagement?: DataSourceManagementPluginSetup;
 }) => {
   const dataSourceFromUrl = getDataSourceFromUrl();
-  const [dataSource, setDataSource] = useState<DataSourceOption>(
-    dataSourceFromUrl || { id: '', label: 'Local cluster' }
-  );
+  // Start from the same data source the shared-state sync below would pick. Otherwise the
+  // first render uses the URL value, briefly renders the WLM pages for it, and only then
+  // switches to the shared selection.
+  const [dataSource, setDataSource] = useState<DataSourceOption>(() => {
+    const sharedDataSource = sharedDataSourceState.getDataSource();
+    if (sharedDataSource.id || sharedDataSource.label !== 'Local cluster') {
+      return sharedDataSource;
+    }
+    return dataSourceFromUrl || { id: '', label: 'Local cluster' };
+  });
 
   // Sync with shared state
   useEffect(() => {
@@ -106,10 +114,26 @@ export const WorkloadManagement = ({
   }
 
   if (!isWLMInstalled) {
+    // Keep the data source picker available so the user can switch to a data source that
+    // supports WLM. The pages below render their own picker, so without this one the user
+    // would be stuck on this message.
     return (
       <div>
-        WLM is not available for this data source. Please ensure your OpenSearch cluster version is
-        3.1.0 or higher and has the required plugins installed.
+        <WLMDataSourceMenu
+          coreStart={core}
+          depsStart={depsStart}
+          params={params}
+          dataSourceManagement={dataSourceManagement}
+          setDataSource={wrappedSetDataSource}
+          selectedDataSource={dataSource}
+          onManageDataSource={() => {}}
+          onSelectedDataSource={() => {}}
+          dataSourcePickerReadOnly={false}
+        />
+        <div>
+          WLM is not available for this data source. Please ensure your OpenSearch cluster version
+          is 3.1.0 or higher and has the required plugins installed.
+        </div>
       </div>
     );
   }

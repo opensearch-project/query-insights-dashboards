@@ -11,7 +11,11 @@ import {
 } from 'src/plugins/data_source_management/public';
 import { AppMountParameters, CoreStart } from '../../../../src/core/public';
 import { QueryInsightsDashboardsPluginStartDependencies } from '../types';
-import { getDataSourceEnabledUrl, isDataSourceCompatible } from '../utils/datasource-utils';
+import {
+  getDataSourceEnabledUrl,
+  isDataSourceCompatible,
+  isWLMDataSourceCompatible,
+} from '../utils/datasource-utils';
 
 export interface DataSourceMenuProps {
   dataSourceManagement?: DataSourceManagementPluginSetup;
@@ -47,6 +51,12 @@ export const DataSourceMenu = React.memo(
     const dataSourceEnabled = !!depsStart.dataSource?.dataSourceEnabled;
 
     const wrapSetDataSourceWithUpdateUrl = (dataSources: DataSourceOption[]) => {
+      // The selector reports an empty selection when the active data source is filtered out,
+      // for example an older cluster on a WLM page. Keep the current selection instead of
+      // storing an undefined data source.
+      if (!dataSources?.length) {
+        return;
+      }
       window.history.replaceState({}, '', getDataSourceEnabledUrl(dataSources[0]).toString());
       setDataSource(dataSources[0]);
       onSelectedDataSource();
@@ -77,10 +87,12 @@ export const DataSourceMenu = React.memo(
     prevProps.dataSourcePickerReadOnly === newProps.dataSourcePickerReadOnly
 );
 
-// Use the same component for both Query Insights and WLM
+// Query Insights pages list every data source the plugin supports
 export const QueryInsightsDataSourceMenu = (
   props: Omit<DataSourceMenuProps, 'dataSourceFilter'>
 ) => <DataSourceMenu {...props} dataSourceFilter={isDataSourceCompatible} />;
 
-// Alias for backward compatibility
-export const WLMDataSourceMenu = QueryInsightsDataSourceMenu;
+// WLM pages need OpenSearch 3.1.0 or later, so they only list data sources that support WLM
+export const WLMDataSourceMenu = (props: Omit<DataSourceMenuProps, 'dataSourceFilter'>) => (
+  <DataSourceMenu {...props} dataSourceFilter={isWLMDataSourceCompatible} />
+);

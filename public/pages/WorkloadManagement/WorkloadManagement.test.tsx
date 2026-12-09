@@ -52,7 +52,7 @@ const mockParams = {
   setHeaderActionMenu: jest.fn(),
 } as any;
 
-const MockDataSourceMenu = (_props: any) => <div>Mocked Data Source Menu</div>;
+const MockDataSourceMenu = jest.fn((_props: any) => <div>Mocked Data Source Menu</div>);
 
 const mockDataSourceManagement = {
   ui: {
@@ -187,5 +187,86 @@ describe('WorkloadManagement Routing', () => {
     await waitFor(() => {
       expect(screen.getByText(/WLM is not available for this data source/i)).toBeInTheDocument();
     });
+  });
+});
+
+describe('WorkloadManagement data source picker', () => {
+  const latestMenuConfig = () => {
+    const calls = MockDataSourceMenu.mock.calls;
+    return calls[calls.length - 1][0].componentConfig;
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (mockCore.savedObjects.client.get as jest.Mock).mockReset();
+    (mockCore.savedObjects.client.get as jest.Mock).mockImplementation(
+      async (_type: string, id: string) => {
+        if (id === 'old-source') {
+          return dataSourceSavedObject('2.19.0');
+        }
+        if (id === 'new-source') {
+          return dataSourceSavedObject('3.3.0');
+        }
+        throw new Error(`Unexpected data source: ${id}`);
+      }
+    );
+    mockDataSourceManagement.ui.getDataSourceMenu.mockReturnValue(MockDataSourceMenu);
+    sharedDataSourceState.setDataSource({ id: 'old-source', label: 'Old source' });
+  });
+
+  it('keeps a picker on screen when the selected data source does not support WLM', async () => {
+    renderWithRoute(WLM_MAIN);
+
+    expect(
+      await screen.findByText(/WLM is not available for this data source/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText('Mocked Data Source Menu')).toBeInTheDocument();
+    const calls = MockDataSourceMenu.mock.calls;
+    expect(calls[calls.length - 1][0].componentType).toBe('DataSourceSelectable');
+
+    const { dataSourceFilter } = latestMenuConfig();
+    expect(dataSourceFilter(dataSourceSavedObject('2.19.0'))).toBe(false);
+    expect(dataSourceFilter(dataSourceSavedObject('3.1.0'))).toBe(true);
+  });
+
+  it('opens the WLM pages after a supported data source is picked', async () => {
+    renderWithRoute(WLM_MAIN);
+    await screen.findByText(/WLM is not available for this data source/i);
+    expect(screen.getByText('Mocked Data Source Menu')).toBeInTheDocument();
+
+    act(() => {
+      latestMenuConfig().onSelectedDataSources([{ id: 'new-source', label: 'New source' }]);
+    });
+
+    expect(await screen.findByRole('heading', { name: /Workload groups/i })).toBeInTheDocument();
+    expect(sharedDataSourceState.getDataSource()).toEqual({
+      id: 'new-source',
+      label: 'New source',
+    });
+  });
+
+  it('keeps the current data source when the picker reports an empty selection', async () => {
+    renderWithRoute(WLM_MAIN);
+    await screen.findByText(/WLM is not available for this data source/i);
+
+    act(() => {
+      latestMenuConfig().onSelectedDataSources([]);
+    });
+
+    expect(screen.getByText(/WLM is not available for this data source/i)).toBeInTheDocument();
+    expect(sharedDataSourceState.getDataSource()).toEqual({
+      id: 'old-source',
+      label: 'Old source',
+    });
+  });
+
+  it('lists only data sources that support WLM on the WLM main page', async () => {
+    sharedDataSourceState.setDataSource({ id: 'new-source', label: 'New source' });
+    renderWithRoute(WLM_MAIN);
+
+    expect(await screen.findByRole('heading', { name: /Workload groups/i })).toBeInTheDocument();
+    const { dataSourceFilter } = latestMenuConfig();
+    expect(dataSourceFilter(dataSourceSavedObject('2.19.0'))).toBe(false);
+    expect(dataSourceFilter(dataSourceSavedObject('3.1.0'))).toBe(true);
   });
 });

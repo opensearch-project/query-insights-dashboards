@@ -26,7 +26,7 @@ import { DataSourceManagementPluginSetup } from 'src/plugins/data_source_managem
 import { QueryInsightsDashboardsPluginStartDependencies } from '../../../types';
 import { WLM_CREATE } from '../WorkloadManagement';
 import { DataSourceContext } from '../WorkloadManagement';
-import { QueryInsightsDataSourceMenu } from '../../../components/DataSourcePicker';
+import { WLMDataSourceMenu } from '../../../components/DataSourcePicker';
 import { getDataSourceEnabledUrl } from '../../../utils/datasource-utils';
 import { getVersionOnce, isVersion33OrHigher } from '../../../utils/version-utils';
 import { DEFAULT_WORKLOAD_GROUP } from '../../../../common/constants';
@@ -653,7 +653,7 @@ export const WorkloadManagementMain = ({
 
   return (
     <div>
-      <QueryInsightsDataSourceMenu
+      <WLMDataSourceMenu
         coreStart={core}
         depsStart={depsStart}
         params={params}
