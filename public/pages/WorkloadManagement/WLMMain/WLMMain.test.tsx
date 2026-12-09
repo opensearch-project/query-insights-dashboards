@@ -5,7 +5,7 @@
 
 import React from 'react';
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route } from 'react-router-dom';
 import '@testing-library/jest-dom';
 import { WorkloadManagementMain } from './WLMMain';
 import { CoreStart } from 'opensearch-dashboards/public';
@@ -172,6 +172,33 @@ describe('WorkloadManagementMain', () => {
     ).filter((element) => /^\d+(\.\d+)?%$/.test(element.textContent?.trim() ?? ''));
     expect(usageLabels.length).toBeGreaterThan(0);
     usageLabels.forEach((label) => expect(label).toHaveStyle({ whiteSpace: 'nowrap' }));
+  });
+
+  it('opens the details page when a workload group name is clicked', async () => {
+    render(
+      <MemoryRouter initialEntries={['/workloadManagement']}>
+        <DataSourceContext.Provider
+          value={{ dataSource: mockDataSource, setDataSource: jest.fn() }}
+        >
+          <WorkloadManagementMain
+            core={mockCore}
+            depsStart={mockDepsStart}
+            params={mockParams}
+            dataSourceManagement={mockDataSourceManagement}
+          />
+        </DataSourceContext.Provider>
+        <Route
+          path="*"
+          render={({ location }) => (
+            <div data-testid="current-location">{location.pathname + location.search}</div>
+          )}
+        />
+      </MemoryRouter>
+    );
+
+    fireEvent.click(await screen.findByText('Group One'));
+
+    expect(screen.getByTestId('current-location')).toHaveTextContent('/wlm-details?name=Group One');
   });
 
   it('renders summary stats panels', async () => {
