@@ -41,9 +41,10 @@ export const WorkloadManagement = ({
   dataSourceManagement?: DataSourceManagementPluginSetup;
 }) => {
   const dataSourceFromUrl = getDataSourceFromUrl();
-  // Start from the same data source the shared-state sync below would pick. Otherwise the
-  // first render uses the URL value, briefly renders the WLM pages for it, and only then
-  // switches to the shared selection.
+  // Start from the same data source the shared-state sync below would pick. Otherwise a URL
+  // without a data source passes the compatibility check at once as the local cluster, and
+  // the WLM pages briefly mount and send requests for the shared data source before it has
+  // been checked.
   const [dataSource, setDataSource] = useState<DataSourceOption>(() => {
     const sharedDataSource = sharedDataSourceState.getDataSource();
     if (sharedDataSource.id || sharedDataSource.label !== 'Local cluster') {

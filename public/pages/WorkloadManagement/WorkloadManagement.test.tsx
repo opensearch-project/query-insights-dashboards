@@ -223,6 +223,8 @@ describe('WorkloadManagement data source picker', () => {
     expect(screen.getByText('Mocked Data Source Menu')).toBeInTheDocument();
     const calls = MockDataSourceMenu.mock.calls;
     expect(calls[calls.length - 1][0].componentType).toBe('DataSourceSelectable');
+    // The WLM pages never mounted, so nothing was requested from the unsupported data source
+    expect(mockCore.http.get).not.toHaveBeenCalled();
 
     const { dataSourceFilter } = latestMenuConfig();
     expect(dataSourceFilter(dataSourceSavedObject('2.19.0'))).toBe(false);
