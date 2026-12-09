@@ -533,8 +533,14 @@ export const WorkloadManagementMain = ({
       field: 'name',
       name: <EuiText size="m">Workload group name</EuiText>,
       sortable: true,
+      // Table cells break text anywhere by default, which splits names like
+      // DEFAULT_WORKLOAD_GROUP mid-word. Only wrap at normal break points.
       render: (name: string) => (
-        <EuiLink onClick={() => history.push(`/wlm-details?name=${name}`)} color="primary">
+        <EuiLink
+          onClick={() => history.push(`/wlm-details?name=${name}`)}
+          color="primary"
+          style={{ wordBreak: 'normal' }}
+        >
           {name}
         </EuiLink>
       ),
@@ -552,7 +558,11 @@ export const WorkloadManagementMain = ({
             />
           </EuiFlexItem>
           <EuiFlexItem grow={false}>
-            <EuiText size="s" color={cpuUsage > item.cpuLimit ? 'danger' : undefined}>
+            <EuiText
+              size="s"
+              color={cpuUsage > item.cpuLimit ? 'danger' : undefined}
+              style={{ whiteSpace: 'nowrap' }}
+            >
               {cpuUsage}%
             </EuiText>
           </EuiFlexItem>
@@ -572,7 +582,11 @@ export const WorkloadManagementMain = ({
             />
           </EuiFlexItem>
           <EuiFlexItem grow={false}>
-            <EuiText size="s" color={memoryUsage > item.memLimit ? 'danger' : undefined}>
+            <EuiText
+              size="s"
+              color={memoryUsage > item.memLimit ? 'danger' : undefined}
+              style={{ whiteSpace: 'nowrap' }}
+            >
               {memoryUsage}%
             </EuiText>
           </EuiFlexItem>
@@ -715,7 +729,8 @@ export const WorkloadManagementMain = ({
 
       {/* Table Panel */}
       <EuiFlexGroup gutterSize="l">
-        <EuiFlexItem>
+        {/* minWidth 0 lets this item shrink below the table's width so the table scrolls */}
+        <EuiFlexItem style={{ minWidth: 0 }}>
           <EuiPanel paddingSize="m">
             {/* Search Bar & Refresh Button */}
             <EuiFlexGroup gutterSize="m" alignItems="center">
@@ -746,19 +761,25 @@ export const WorkloadManagementMain = ({
               </EuiFlexItem>
             </EuiFlexGroup>
             <EuiSpacer size="m" />
-            <EuiBasicTable<WorkloadGroupData>
-              data-testid="workload-table"
-              items={filteredData.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize)}
-              columns={columns}
-              sorting={{
-                sort: {
-                  field: sortField,
-                  direction: sortDirection,
-                },
-              }}
-              onChange={onTableChange}
-              pagination={pagination}
-            />
+            {/* Size columns to their content and scroll sideways on narrow screens. With the
+                default fixed layout every column gets the same width, so the usage charts
+                overflow into the next column. */}
+            <div style={{ overflowX: 'auto' }}>
+              <EuiBasicTable<WorkloadGroupData>
+                data-testid="workload-table"
+                tableLayout="auto"
+                items={filteredData.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize)}
+                columns={columns}
+                sorting={{
+                  sort: {
+                    field: sortField,
+                    direction: sortDirection,
+                  },
+                }}
+                onChange={onTableChange}
+                pagination={pagination}
+              />
+            </div>
           </EuiPanel>
         </EuiFlexItem>
       </EuiFlexGroup>

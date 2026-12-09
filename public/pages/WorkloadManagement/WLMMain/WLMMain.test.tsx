@@ -158,6 +158,22 @@ describe('WorkloadManagementMain', () => {
     expect(screen.getByTestId('workload-table')).toBeInTheDocument();
   });
 
+  it('sizes table columns to their content and scrolls instead of squeezing cells', async () => {
+    renderComponent();
+    await screen.findByText((text) => text.includes('Group One'));
+
+    const tableWrapper = screen.getByTestId('workload-table');
+    expect(tableWrapper.querySelector('table')?.className).toMatch(/(eui|oui)Table--auto/);
+    expect(tableWrapper.parentElement).toHaveStyle({ overflowX: 'auto' });
+    expect(screen.getByText('Group One')).toHaveStyle({ wordBreak: 'normal' });
+
+    const usageLabels = Array.from(
+      tableWrapper.querySelectorAll('td .euiText, td .ouiText')
+    ).filter((element) => /^\d+(\.\d+)?%$/.test(element.textContent?.trim() ?? ''));
+    expect(usageLabels.length).toBeGreaterThan(0);
+    usageLabels.forEach((label) => expect(label).toHaveStyle({ whiteSpace: 'nowrap' }));
+  });
+
   it('renders summary stats panels', async () => {
     renderComponent();
 
