@@ -536,7 +536,8 @@ export const InflightQueries = ({
           const nodeId = liveQuery.node_id;
           tempNodeCount[nodeId] = (tempNodeCount[nodeId] || 0) + 1;
           const index = liveQuery.index;
-          if (index && typeof index === 'string') {
+          // A search over all indices has no index to count, so the chart can show its empty state.
+          if (index && typeof index === 'string' && index !== EMPTY_VALUE) {
             indexCount[index] = (indexCount[index] || 0) + 1;
           }
         });

@@ -52,6 +52,23 @@ const small = record(1024, 120);
 const matches = (expression: string, query: SearchQueryRecord) =>
   evaluateExpression(query, parseExpression(expression), fieldMap);
 
+describe('parseExpression', () => {
+  it('drops one pair of quotes around a value', () => {
+    expect(parseExpression('search_type = "query then fetch"').conditions).toEqual([
+      { field: 'search_type', operator: '=', value: 'query then fetch' },
+    ]);
+    expect(parseExpression("index = 'logs-a, logs-b'").conditions[0].value).toBe('logs-a, logs-b');
+    expect(parseExpression('search_type="query then fetch"').conditions[0].value).toBe(
+      'query then fetch'
+    );
+  });
+
+  it('keeps quotes that do not wrap the whole value', () => {
+    expect(parseExpression('index = "logs').conditions[0].value).toBe('"logs');
+    expect(parseExpression('index = ""x""').conditions[0].value).toBe('"x"');
+  });
+});
+
 describe('evaluateExpression', () => {
   describe('a number field that reads units', () => {
     it('compares a value with a unit as bytes', () => {

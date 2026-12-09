@@ -128,6 +128,11 @@ export const TaskDetailFlyout: React.FC<Props> = ({
       ? '\n...'
       : '';
 
+  // Shown capitalized, as the table shows it ('Completed', 'Failed', 'Cancelled').
+  const statusLabel = task.status
+    ? task.status.charAt(0).toUpperCase() + task.status.slice(1)
+    : task.status;
+
   const isFinished =
     task.status === 'completed' || task.status === 'failed' || task.status === 'cancelled';
   // Whether the row is an entry of the finished queries cache. The status can't tell: after Kill
@@ -281,7 +286,7 @@ export const TaskDetailFlyout: React.FC<Props> = ({
                               : 'primary'
                         }
                       >
-                        {task.status}
+                        {statusLabel}
                       </EuiBadge>
                     ),
                   },

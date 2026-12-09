@@ -2193,7 +2193,7 @@ describe('InflightQueries - live and finished row normalization', () => {
   };
 
   // Text of the cell under `columnName` in the row that contains `rowId`.
-  const getCellText = (rowId: string, columnName: string) => {
+  const getCell = (rowId: string, columnName: string) => {
     const table = getMainTable();
     const headers = Array.from(table.querySelectorAll('thead th'));
     const columnIndex = headers.findIndex((th) => (th.textContent ?? '').trim() === columnName);
@@ -2202,16 +2202,15 @@ describe('InflightQueries - live and finished row normalization', () => {
       (tr.textContent ?? '').includes(rowId)
     ) as HTMLElement;
     expect(row).toBeTruthy();
-    const cell = row.querySelectorAll('td')[columnIndex] as HTMLElement;
-    return (cell.querySelector('.euiTableCellContent')?.textContent ?? '').trim();
+    return row.querySelectorAll('td')[columnIndex] as HTMLElement;
   };
 
-  const getStatusBadge = (rowId: string) => {
-    const row = Array.from(getMainTable().querySelectorAll('tbody tr')).find((tr) =>
-      (tr.textContent ?? '').includes(rowId)
-    ) as HTMLElement;
-    return row.querySelector('.euiBadge') as HTMLElement;
-  };
+  const getCellText = (rowId: string, columnName: string) =>
+    (getCell(rowId, columnName).querySelector('.euiTableCellContent')?.textContent ?? '').trim();
+
+  // The badge in the Status column; the Query source badge comes first in the row.
+  const getStatusBadge = (rowId: string) =>
+    getCell(rowId, 'Status').querySelector('.euiBadge') as HTMLElement;
 
   it('formats index, search type, coordinator node and status the same way for both row types', async () => {
     // Search type and Coordinator node are hidden by default. Show them so the
@@ -2350,6 +2349,142 @@ describe('InflightQueries - live and finished row normalization', () => {
     expect(failed.style.backgroundColor).not.toBe('');
     expect(failed.style.backgroundColor).toBe(cancelled.style.backgroundColor);
     expect(completed.style.backgroundColor).not.toBe(failed.style.backgroundColor);
+  });
+
+  it('counts completions, cancellations and failures from the finished statuses', async () => {
+    mockLiveQueries({
+      ok: true,
+      response: {
+        live_queries: [
+          {
+            id: 'live-running:1',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            description: 'indices[logs], search_type[QUERY_THEN_FETCH]',
+            measurements,
+            is_cancelled: false,
+          },
+          {
+            id: 'live-cancelled:2',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            description: 'indices[logs], search_type[QUERY_THEN_FETCH]',
+            measurements,
+            is_cancelled: true,
+          },
+        ],
+        finished_queries: [
+          { id: 'finished-completed:3', node_id: 'node1', status: 'completed', measurements },
+          // Status is compared case-insensitively.
+          { id: 'finished-completed:4', node_id: 'node1', status: 'COMPLETED', measurements },
+          // Without a status, the failed flag decides.
+          { id: 'finished-failed:5', node_id: 'node1', failed: true, measurements },
+          { id: 'finished-failed:6', node_id: 'node1', status: 'Failed', measurements },
+          { id: 'finished-cancelled:7', node_id: 'node1', status: 'cancelled', measurements },
+          { id: 'finished-default:8', node_id: 'node1', measurements },
+        ].map((q) => ({ timestamp: 1640995200000, task_resource_usages: [], ...q })),
+      },
+    });
+    renderPage();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+
+    await waitFor(() => {
+      expect(getMainTable().querySelectorAll('tbody tr')).toHaveLength(8);
+    });
+
+    const countOf = (label: string) =>
+      screen.getByText(label).closest('.euiPanel')?.querySelector('h2')?.textContent;
+
+    expect(countOf('Total completions')).toBe('3');
+    // The cancelled finished query plus the cancelled live one.
+    expect(countOf('Total cancellations')).toBe('2');
+    expect(countOf('Total failures')).toBe('2');
+  });
+
+  it('matches a search type or index picked with spaces from the search bar', async () => {
+    localStorage.setItem(
+      'queryInsights_live_visibleColumns',
+      JSON.stringify({ search_type: true })
+    );
+    mockLiveQueries({
+      ok: true,
+      response: {
+        live_queries: [
+          {
+            id: 'live-qtf:1',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            description: 'indices[logs-a,logs-b], search_type[QUERY_THEN_FETCH]',
+            measurements,
+            is_cancelled: false,
+          },
+          {
+            id: 'live-dfs:2',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            description: 'indices[logs-c], search_type[DFS_QUERY_THEN_FETCH]',
+            measurements,
+            is_cancelled: false,
+          },
+        ],
+      },
+    });
+    renderPage();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+
+    await waitFor(() => {
+      expect(getMainTable().querySelectorAll('tbody tr')).toHaveLength(2);
+    });
+
+    // A suggested value with spaces is put in the search bar in quotes.
+    for (const value of ['search_type = "query then fetch"', 'index = "logs-a, logs-b"']) {
+      await act(async () => {
+        fireEvent.change(screen.getByLabelText('Dynamic search bar'), { target: { value } });
+      });
+
+      await waitFor(() => {
+        const rows = getMainTable().querySelectorAll('tbody tr');
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toHaveTextContent('live-qtf:1');
+      });
+    }
+  });
+
+  it('leaves searches over all indices out of the index chart', async () => {
+    mockLiveQueries({
+      ok: true,
+      response: {
+        live_queries: [
+          {
+            id: 'live-all-indices:1',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            // GET /_search names no index.
+            description: 'indices[], search_type[QUERY_THEN_FETCH]',
+            measurements,
+            is_cancelled: false,
+          },
+        ],
+      },
+    });
+    renderPage();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+
+    await waitFor(() => {
+      expect(getMainTable().querySelectorAll('tbody tr')).toHaveLength(1);
+    });
+
+    expect(getCellText('live-all-indices:1', 'Index')).toBe('-');
+    expect(screen.getByText('No index data to display')).toBeInTheDocument();
   });
 });
 
@@ -2888,7 +3023,7 @@ describe('InflightQueries - PPL queries', () => {
       await jest.advanceTimersByTimeAsync(100);
     });
 
-    await waitFor(() => expect(flyout.getByText('cancelled')).toBeInTheDocument());
+    await waitFor(() => expect(flyout.getByText('Cancelled')).toBeInTheDocument());
     expect(flyout.queryByText(/This query has finished/)).not.toBeInTheDocument();
     // The searches it has finished so far, and the one it still runs.
     expect(finishedSearchesOf(title).getByText('604')).toBeInTheDocument();
