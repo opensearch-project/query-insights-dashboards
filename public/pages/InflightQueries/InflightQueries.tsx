@@ -21,6 +21,7 @@ import {
   EuiSelect,
   EuiBadge,
   EuiAccordion,
+  EuiToolTip,
 } from '@elastic/eui';
 import {
   RadialChart,
@@ -38,6 +39,7 @@ import { DataSourceManagementPluginSetup } from 'src/plugins/data_source_managem
 import { useHistory, useLocation } from 'react-router-dom';
 import { LiveSearchQueryResponse } from '../../../types/types';
 import { retrieveLiveQueries } from '../../../common/utils/QueryUtils';
+import { parseBytes } from '../../../common/utils/MetricUtils';
 import { API_ENDPOINTS } from '../../../common/utils/apiendpoints';
 import { TaskDetailFlyout } from './TaskDetailFlyout';
 import {
@@ -69,6 +71,13 @@ import {
 import { SearchQueryRecord } from '../../../types/types';
 import { useColumnVisibility, ColumnDef } from '../../hooks/useColumnVisibility';
 import { ColumnVisibilityPopover } from '../../components/ColumnVisibilityPopover';
+import {
+  QUERY_SOURCE_BADGE_COLORS,
+  finishedPplIndices,
+  liveQuerySource,
+  pplIndices,
+  pplQueryText,
+} from '../../utils/live-query-utils';
 
 type LiveQueryRaw = NonNullable<LiveSearchQueryResponse['response']>['live_queries'][number];
 
@@ -78,6 +87,9 @@ type LiveQueryRow = LiveQueryRaw & {
   coordinator_node: string;
   node_label: string;
   wlm_group: string;
+  query_source: string;
+  // The query text of a PPL row; a DSL row's source stays in its coordinator description.
+  query_text?: string;
 };
 
 interface WlmGroupTally {
@@ -390,6 +402,10 @@ export const InflightQueries = ({
 
         const parsed: LiveQueryRow[] = retrieved.response.live_queries.map((q) => {
           const desc = (q as any).coordinator_task?.description || (q as any).description || '';
+          // A PPL row's coordinator is the PPL task, which is described by its query text
+          // rather than by a search's indices and source.
+          const querySource = liveQuerySource(q.coordinator_task?.action);
+          const queryText = querySource === 'PPL' ? pplQueryText(desc) : undefined;
           const indexMatch = desc.match(/indices\[(.*?)\]/);
           const searchTypeMatch = desc.match(/search_type\[(.*?)\]/);
           const nodeId = (q as any).coordinator_task?.node_id || (q as any).node_id || '';
@@ -413,6 +429,16 @@ export const InflightQueries = ({
             memory: { number: (q as any).total_memory_bytes || shardMemTotal || 0 },
           };
 
+          // A PPL row reads its indices from the query text and its searches; both are shown the
+          // way a search's indices[...] are, so the same indices count once by index.
+          const index = formatIndices(
+            queryText !== undefined
+              ? pplIndices(queryText, shards)
+              : indexMatch
+                ? indexMatch[1]
+                : undefined
+          );
+
           return {
             ...q,
             timestamp: (q as any).timestamp || (q as any).start_time,
@@ -420,7 +446,9 @@ export const InflightQueries = ({
             node_id: nodeId,
             measurements,
             is_cancelled: (q as any).status === 'cancelled' || (q as any).is_cancelled === true,
-            index: formatIndices(indexMatch ? indexMatch[1] : undefined),
+            index,
+            query_source: querySource,
+            query_text: queryText,
             search_type: formatSearchType(
               searchTypeMatch ? searchTypeMatch[1] : (q as any).search_type
             ),
@@ -455,13 +483,32 @@ export const InflightQueries = ({
               node_id: fq.node_id || '-',
               description: '',
               is_cancelled: fq.is_cancelled === true,
-              measurements: fq.measurements || {
-                latency: { number: 0 },
-                cpu: { number: 0 },
-                memory: { number: 0 },
+              measurements: {
+                ...fq.measurements,
+                // A finished entry is a Query Insights record, whose latency is in milliseconds.
+                // Running queries' rows carry nanoseconds, which the table and the flyout read.
+                latency: {
+                  ...fq.measurements?.latency,
+                  number: (fq.measurements?.latency?.number || 0) * 1e6,
+                },
+                cpu: fq.measurements?.cpu || { number: 0 },
+                memory: fq.measurements?.memory || { number: 0 },
               },
-              index: formatIndices(fq.indices),
-              search_type: formatSearchType(fq.search_type),
+              // The indices every search of the entry read, as its flyout shows them. A PPL query
+              // that ran no search has none, so they're read from its text.
+              index: formatIndices(
+                fq.indices?.length
+                  ? fq.indices
+                  : fq.query_source === 'PPL' && typeof fq.query_text === 'string'
+                    ? finishedPplIndices(fq.query_text)
+                    : undefined
+              ),
+              query_source: fq.query_source || 'DSL',
+              query_text: fq.query_source === 'PPL' ? fq.query_text : undefined,
+              // A PPL query's entry carries its searches' search type. Its row showed no search
+              // type while it ran, and its flyout leaves the search type out.
+              search_type:
+                fq.query_source === 'PPL' ? EMPTY_VALUE : formatSearchType(fq.search_type),
               coordinator_node: fq.node_id || EMPTY_VALUE,
               node_label: fq.node_id || '-',
               wlm_group: wlmDisplay,
@@ -581,6 +628,12 @@ export const InflightQueries = ({
   const searchFields = useMemo<FieldDef[]>(() => {
     const fields: FieldDef[] = [
       { label: 'Task ID', key: 'id', accessor: (q) => (q as any).id, type: 'string' },
+      {
+        label: 'Query Source',
+        key: 'query_source',
+        accessor: (q) => (q as unknown as LiveQueryRow).query_source,
+        type: 'string',
+      },
       { label: 'Index', key: 'index', accessor: (q) => (q as any).index, type: 'string' },
       {
         label: 'Search Type',
@@ -620,6 +673,8 @@ export const InflightQueries = ({
         accessor: (q) => (q as any).measurements?.memory?.number,
         type: 'number',
         unit: 'B',
+        // In the units the column shows, such as 40GB; a bare number is bytes.
+        parse: parseBytes,
       },
       {
         label: 'Status',
@@ -673,6 +728,7 @@ export const InflightQueries = ({
     const defs: ColumnDef[] = [
       { id: 'timestamp', label: 'Timestamp' },
       { id: 'task_id', label: 'Task ID', pinned: true },
+      { id: 'query_source', label: 'Query Source' },
       { id: 'index', label: 'Index' },
       { id: 'coordinator_node', label: 'Coordinator Node', defaultVisible: false },
       { id: 'time_elapsed', label: 'Time Elapsed' },
@@ -1289,6 +1345,28 @@ export const InflightQueries = ({
                     },
                   ]
                 : []),
+              ...(isColumnVisible('query_source')
+                ? [
+                    {
+                      field: 'query_source',
+                      name: 'Query source',
+                      sortable: true,
+                      render: (source: string, item: LiveQueryRaw) => {
+                        const queryText = (item as LiveQueryRow).query_text;
+                        const badge = (
+                          <EuiBadge color={QUERY_SOURCE_BADGE_COLORS[source] ?? 'hollow'}>
+                            {source}
+                          </EuiBadge>
+                        );
+                        return queryText ? (
+                          <EuiToolTip content={queryText}>{badge}</EuiToolTip>
+                        ) : (
+                          badge
+                        );
+                      },
+                    },
+                  ]
+                : []),
               ...(isColumnVisible('index')
                 ? [
                     {
@@ -1512,10 +1590,12 @@ export const InflightQueries = ({
           const flyoutQueries = query?.response?.live_queries || [];
           const selectedItem = flyoutQueries.find((q) => q.id === selectedTaskId);
           if (!selectedItem) return null;
+          // An entry of the finished queries cache, rather than a running query.
+          const finished = (selectedItem as any)._finished === true;
           // Build a RichLiveQueryRecord-compatible object from the row
           const richTask = {
             id: selectedItem.id,
-            status: (selectedItem as any)._finished
+            status: finished
               ? (selectedItem as any)._status || 'completed'
               : selectedItem.is_cancelled
                 ? 'cancelled'
@@ -1533,17 +1613,24 @@ export const InflightQueries = ({
             user_roles: (selectedItem as any).user_roles,
             backend_roles: (selectedItem as any).backend_roles,
             _topNId: (selectedItem as any)._topNId,
+            // A query being cancelled is 'cancelled' too, but it's still running.
+            _finished: finished,
+            _querySource: (selectedItem as LiveQueryRow).query_source,
+            _queryText: (selectedItem as LiveQueryRow).query_text,
             // Direct fields for finished queries
             _indices: (selectedItem as any).indices?.join(', ') || selectedItem.index,
             _searchType: (selectedItem as any).search_type || selectedItem.search_type,
             _nodeId: (selectedItem as any).node_id || selectedItem.coordinator_node,
             _totalShards: (selectedItem as any).total_shards,
             _source: (selectedItem as any).source,
+            _sourceTruncated: (selectedItem as any).source_truncated === true,
             _taskResourceUsages: (selectedItem as any).task_resource_usages,
+            finished_searches: selectedItem.finished_searches,
           };
           return (
             <TaskDetailFlyout
               task={richTask as any}
+              childSearches={(selectedItem as any).child_searches}
               userInfoSupported={userInfoSupported}
               onClose={() => setSelectedTaskId(null)}
               onRefresh={async () => {

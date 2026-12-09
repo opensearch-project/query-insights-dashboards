@@ -298,6 +298,7 @@ describe('Query Insights — Dynamic Columns with Intercepted Top Queries (MIXED
     const expected = [
       'Id',
       'Type',
+      'Query Source',
       'Query Count',
       'Timestamp',
       'Status',
@@ -324,6 +325,7 @@ describe('Query Insights — Dynamic Columns with Intercepted Top Queries (MIXED
     const expected = [
       'Id',
       'Type',
+      'Query Source',
       'Timestamp',
       'Status',
       'Latency',
@@ -354,6 +356,7 @@ describe('Query Insights — Dynamic Columns with Intercepted Top Queries (MIXED
     const expected = [
       'Id',
       'Type',
+      'Query Source',
       'Query Count',
       'Average Latency',
       'Average CPU Time',
@@ -377,6 +380,7 @@ describe('Query Insights — Dynamic Columns with Intercepted Top Queries (MIXED
     const expected = [
       'Id',
       'Type',
+      'Query Source',
       'Query Count',
       'Timestamp',
       'Status',
@@ -433,6 +437,7 @@ describe('Query Insights — Dynamic Columns (QUERY ONLY fixture)', () => {
     const expected = [
       'Id',
       'Type',
+      'Query Source',
       'Timestamp',
       'Status',
       'Latency',
@@ -479,6 +484,7 @@ describe('Query Insights — Dynamic Columns (GROUP ONLY fixture)', () => {
     const expected = [
       'Id',
       'Type',
+      'Query Source',
       'Query Count',
       'Average Latency',
       'Average CPU Time',
@@ -489,9 +495,14 @@ describe('Query Insights — Dynamic Columns (GROUP ONLY fixture)', () => {
   });
 
   it('renders no status badges in group-only view', () => {
-    cy.get('.euiTableRow').each(($row) => {
-      cy.wrap($row).find('.euiBadge').should('not.exist');
-    });
+    // A group row's only badge is its Query Source: DSL, as the fixture's groups have no
+    // query_source.
+    cy.get('.euiBasicTable')
+      .last()
+      .find('.euiTableRow')
+      .each(($row) => {
+        cy.wrap($row).find('.euiBadge').should('have.length', 1).and('have.text', 'DSL');
+      });
   });
 });
 

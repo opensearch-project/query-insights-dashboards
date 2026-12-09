@@ -18,6 +18,8 @@ import {
   isVersion38OrHigher,
 } from '../../utils/version-utils';
 import stubLiveQueries from '../../../cypress/fixtures/stub_live_queries.json';
+import stubLiveQueriesPpl from '../../../cypress/fixtures/stub_live_queries_ppl.json';
+import { DEFAULT_REFRESH_INTERVAL } from '../../../common/constants';
 import '@testing-library/jest-dom';
 
 jest.mock('../../../common/utils/QueryUtils');
@@ -782,7 +784,7 @@ describe('InflightQueries - additional coverage', () => {
             indices: ['idx1'],
             search_type: 'query_then_fetch',
             measurements: {
-              latency: { number: 2e9 },
+              latency: { number: 2000 },
               cpu: { number: 2e6 },
               memory: { number: 2048 },
             },
@@ -797,7 +799,7 @@ describe('InflightQueries - additional coverage', () => {
             indices: ['idx1'],
             search_type: 'query_then_fetch',
             measurements: {
-              latency: { number: 3e9 },
+              latency: { number: 3000 },
               cpu: { number: 3e6 },
               memory: { number: 3072 },
             },
@@ -934,7 +936,7 @@ describe('InflightQueries - additional coverage', () => {
             indices: ['test-idx'],
             search_type: 'query_then_fetch',
             measurements: {
-              latency: { number: 2e9 },
+              latency: { number: 2000 },
               cpu: { number: 5e6 },
               memory: { number: 8192 },
             },
@@ -968,6 +970,8 @@ describe('InflightQueries - additional coverage', () => {
       { timeout: 5000 }
     );
 
+    // The finished entry's latency is 2000 ms, as Query Insights reports it.
+    expect(screen.getAllByText('2.00 s').length).toBeGreaterThanOrEqual(1);
     screen.getAllByText('finished-task:789')[0].click();
 
     await waitFor(() => {
@@ -976,6 +980,7 @@ describe('InflightQueries - additional coverage', () => {
       // Completed task should NOT show Kill Query
       expect(screen.queryByText('Kill Query')).not.toBeInTheDocument();
     });
+    expect(screen.getByText('2000 ms')).toBeInTheDocument();
   });
 
   it('handles new API format with coordinator_task and start_time', async () => {
@@ -1074,7 +1079,7 @@ describe('InflightQueries - additional coverage', () => {
             status: 'completed',
             indices: ['idx'],
             search_type: 'query_then_fetch',
-            measurements: { latency: { number: 3e9 }, cpu: { number: 0 }, memory: { number: 0 } },
+            measurements: { latency: { number: 3000 }, cpu: { number: 0 }, memory: { number: 0 } },
             task_resource_usages: [],
           },
         ],
@@ -1125,7 +1130,7 @@ describe('InflightQueries - additional coverage', () => {
             status: 'completed',
             indices: ['idx'],
             search_type: 'query_then_fetch',
-            measurements: { latency: { number: 1e9 }, cpu: { number: 0 }, memory: { number: 0 } },
+            measurements: { latency: { number: 1000 }, cpu: { number: 0 }, memory: { number: 0 } },
             task_resource_usages: [],
           },
         ],
@@ -1224,7 +1229,7 @@ describe('InflightQueries - additional coverage', () => {
             indices: ['test-idx'],
             search_type: 'query_then_fetch',
             measurements: {
-              latency: { number: 2e9 },
+              latency: { number: 2000 },
               cpu: { number: 5e6 },
               memory: { number: 8192 },
             },
@@ -1366,6 +1371,39 @@ describe('InflightQueries - DynamicSearchBar filtering', () => {
       fireEvent.change(searchInput, { target: { value: 'id = task-node2:200' } });
     });
 
+    await waitFor(() => {
+      expect(screen.getAllByText('task-node2:200').length).toBeGreaterThanOrEqual(1);
+      expect(screen.queryByText('task-node1:100')).not.toBeInTheDocument();
+      expect(screen.queryByText('task-node1:300')).not.toBeInTheDocument();
+    });
+  });
+
+  it('filters by memory in the units the column shows', async () => {
+    const core = makeCore();
+    mockLiveQueries(multiQueryPayload);
+    render(
+      withDataSource(
+        <InflightQueries
+          core={core}
+          depsStart={
+            { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
+          }
+          params={{} as any}
+          dataSourceManagement={undefined}
+        />
+      )
+    );
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+    await waitFor(() => {
+      expect(screen.getAllByText('task-node1:100').length).toBeGreaterThanOrEqual(1);
+    });
+    // 4 KB, 8 KB and 2 KB of memory: only the second is above 5 KB, though all are above 5 bytes.
+    const searchInput = screen.getByLabelText('Dynamic search bar');
+    await act(async () => {
+      fireEvent.change(searchInput, { target: { value: 'memory > 5KB' } });
+    });
     await waitFor(() => {
       expect(screen.getAllByText('task-node2:200').length).toBeGreaterThanOrEqual(1);
       expect(screen.queryByText('task-node1:100')).not.toBeInTheDocument();
@@ -2315,6 +2353,610 @@ describe('InflightQueries - live and finished row normalization', () => {
   });
 });
 
+describe('InflightQueries - PPL queries', () => {
+  // Live Queries responses captured from a cluster running a PPL join beside a DSL search: one while
+  // the join had a search running, one while it was between searches.
+  const PPL_ID = 'ludTvLmlQpW7fvLIs4agRA:84';
+  const DSL_ID = 'ludTvLmlQpW7fvLIs4agRA:1194';
+  // In running_search, the PPL join's running search and that search's shard task.
+  const SEARCH_TASK_ID = 'ludTvLmlQpW7fvLIs4agRA:1130';
+  const SHARD_TASK_ID = 'ludTvLmlQpW7fvLIs4agRA:1131';
+  const PPL_TEXT =
+    'source=qibig | join left=a right=b ON a.grp = b.grp qibig | eval z = a.v * b.v | stats sum(z) as c';
+
+  // A PPL query that has finished, as the finished-queries list reports it, with the searches it
+  // ran if any.
+  const FINISHED_ID = 'ludTvLmlQpW7fvLIs4agRA:77';
+  const TOP_N_ID = 'topn-ppl-1';
+  const withFinishedPpl = (childSearches?: unknown, entry: Record<string, unknown> = {}) => ({
+    ...stubLiveQueriesPpl.between_searches,
+    response: {
+      ...stubLiveQueriesPpl.between_searches.response,
+      finished_queries: [
+        {
+          id: FINISHED_ID,
+          timestamp: 1640995200000,
+          node_id: 'ludTvLmlQpW7fvLIs4agRA',
+          status: 'completed',
+          query_source: 'PPL',
+          query_text: PPL_TEXT,
+          top_n_id: TOP_N_ID,
+          // As Query Insights reports it: latency in ms, CPU in ns, memory in bytes.
+          measurements: {
+            latency: { number: 37355 },
+            cpu: { number: 36e9 },
+            memory: { number: 4096 },
+          },
+          ...(childSearches ? { child_searches: childSearches } : {}),
+          ...entry,
+        },
+      ],
+    },
+  });
+
+  // A search that has finished, as the finished-queries list reports it.
+  const SEARCH_ID = 'ludTvLmlQpW7fvLIs4agRA:78';
+  const withFinishedSearch = (entry: Record<string, unknown> = {}) => ({
+    ...stubLiveQueriesPpl.between_searches,
+    response: {
+      ...stubLiveQueriesPpl.between_searches.response,
+      finished_queries: [
+        {
+          id: SEARCH_ID,
+          timestamp: 1640995200000,
+          node_id: 'ludTvLmlQpW7fvLIs4agRA',
+          status: 'completed',
+          indices: ['qibig'],
+          measurements: {
+            latency: { number: 12 },
+            cpu: { number: 1e6 },
+            memory: { number: 1024 },
+          },
+          ...entry,
+        },
+      ],
+    },
+  });
+
+  // The text in a flyout's query panel.
+  const queryCodeOf = (title: HTMLElement) =>
+    (title.closest('.euiFlyout') as HTMLElement).querySelector('.euiCodeBlock__code')?.textContent;
+
+  // A search a finished PPL query ran, as its entry lists it.
+  const childSearch = (timestamp: number, indices: string[], latencyMillis: number, cpuMs = 1) => ({
+    timestamp,
+    indices,
+    total_shards: 1,
+    latency_millis: latencyMillis,
+    cpu_nanos: cpuMs * 1e6,
+    memory_bytes: 1024,
+    failed: false,
+  });
+
+  const renderPage = async (payload: unknown) => {
+    const core = makeCore();
+    mockLiveQueries(payload);
+    render(
+      withDataSource(
+        <InflightQueries
+          core={core}
+          depsStart={
+            { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
+          }
+          params={{} as any}
+          dataSourceManagement={undefined}
+        />
+      )
+    );
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+    await waitFor(() => expect(screen.getAllByText(PPL_ID).length).toBeGreaterThanOrEqual(1));
+  };
+
+  // The table row of a query; its id can also appear in the longest-query metric.
+  const rowOf = (id: string) => {
+    const row = screen
+      .queryAllByText(id)
+      .map((el) => el.closest('tr'))
+      .find((tr) => tr !== null);
+    if (!row) throw new Error(`no table row for ${id}`);
+    return row;
+  };
+
+  it('shows a running PPL query as a PPL row with the index it reads', async () => {
+    await renderPage(stubLiveQueriesPpl.running_search);
+
+    const ppl = within(rowOf(PPL_ID));
+    expect(ppl.getByText('PPL')).toBeInTheDocument();
+    expect(ppl.getByText('qibig')).toBeInTheDocument();
+    expect(within(rowOf(DSL_ID)).getByText('DSL')).toBeInTheDocument();
+  });
+
+  it('keeps the index of a PPL query while it is between searches', async () => {
+    await renderPage(stubLiveQueriesPpl.between_searches);
+
+    // No search is running, so the index comes from the query text.
+    const ppl = within(rowOf(PPL_ID));
+    expect(ppl.getByText('PPL')).toBeInTheDocument();
+    expect(ppl.getByText('qibig')).toBeInTheDocument();
+  });
+
+  it("lists a PPL query's indices the way a search lists them", async () => {
+    // A PPL query and a search that read the same two indices show, and count, the same value.
+    const payload = JSON.parse(JSON.stringify(stubLiveQueriesPpl.between_searches));
+    let dslId = '';
+    for (const q of payload.response.live_queries) {
+      const task = q.coordinator_task;
+      if (task.action === 'cluster:admin/opensearch/ppl') {
+        task.description = 'PPL: source=logs, metrics | head 5';
+      } else {
+        task.description = task.description.replace('indices[qibig]', 'indices[logs,metrics]');
+        dslId = q.id;
+      }
+    }
+    await renderPage(payload);
+
+    expect(within(rowOf(PPL_ID)).getByText('logs, metrics')).toBeInTheDocument();
+    expect(within(rowOf(dslId)).getByText('logs, metrics')).toBeInTheDocument();
+  });
+  // The PPL or DSL badge by a flyout's title.
+  const querySourceBadgeOf = (title: HTMLElement) =>
+    (title.closest('.euiFlyout') as HTMLElement).querySelector(
+      '[data-test-subj="task-detail-query-source"]'
+    )?.textContent;
+
+  // The table listed under a flyout heading.
+  const tableUnder = (heading: HTMLElement) => {
+    let el = heading.nextElementSibling;
+    while (el && !el.querySelector('table')) {
+      el = el.nextElementSibling;
+    }
+    if (!el) throw new Error(`no table under ${heading.textContent}`);
+    return within(el as HTMLElement);
+  };
+
+  it('opens the flyout of a PPL query with its query text, searches and shard tasks', async () => {
+    await renderPage(stubLiveQueriesPpl.running_search);
+
+    within(rowOf(PPL_ID)).getByText(PPL_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${PPL_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    expect(flyout.getByText('PPL Query')).toBeInTheDocument();
+    expect(flyout.queryByText('Query Source')).not.toBeInTheDocument();
+    expect(querySourceBadgeOf(title)).toBe('PPL');
+    // A PPL query isn't a search: each search it runs has its own type.
+    expect(flyout.queryByText('Search Type')).not.toBeInTheDocument();
+    // The join's running search and that search's shard task are listed apart.
+    const searches = tableUnder(flyout.getByText('Child Search Tasks'));
+    expect(searches.getByText(SEARCH_TASK_ID)).toBeInTheDocument();
+    expect(searches.getByText('qibig')).toBeInTheDocument();
+    expect(searches.queryByText(SHARD_TASK_ID)).not.toBeInTheDocument();
+    const shards = tableUnder(flyout.getByText('Shard Tasks'));
+    expect(shards.getByText(SHARD_TASK_ID)).toBeInTheDocument();
+    expect(shards.getByText('qibig[0]')).toBeInTheDocument();
+    expect(shards.getByText('Query')).toBeInTheDocument();
+    expect(shards.queryByText(SEARCH_TASK_ID)).not.toBeInTheDocument();
+    const code = (title.closest('.euiFlyout') as HTMLElement).querySelector('.euiCodeBlock__code');
+    expect(code?.textContent).toBe(PPL_TEXT);
+    expect(flyout.getByText('Kill Query')).toBeInTheDocument();
+  });
+
+  it('lists only shard tasks in the flyout of a DSL search', async () => {
+    await renderPage(stubLiveQueriesPpl.running_search);
+
+    within(rowOf(DSL_ID)).getByText(DSL_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${DSL_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    expect(querySourceBadgeOf(title)).toBe('DSL');
+    expect(flyout.getByText('Search Type')).toBeInTheDocument();
+    expect(flyout.queryByText('Child Search Tasks')).not.toBeInTheDocument();
+    const shards = tableUnder(flyout.getByText('Shard Tasks'));
+    expect(shards.getByText('qibig[0]')).toBeInTheDocument();
+  });
+
+  it('shows a finished PPL query with its text and the indices it read', async () => {
+    await renderPage(withFinishedPpl());
+    const row = within(rowOf(FINISHED_ID));
+    expect(row.getByText('PPL')).toBeInTheDocument();
+    expect(row.getByText('qibig')).toBeInTheDocument();
+    expect(row.getByText('37.35 s')).toBeInTheDocument();
+
+    row.getByText(FINISHED_ID).click();
+    const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    const code = (title.closest('.euiFlyout') as HTMLElement).querySelector('.euiCodeBlock__code');
+    expect(code?.textContent).toBe(PPL_TEXT);
+    // A finished query says what it was too.
+    expect(querySourceBadgeOf(title)).toBe('PPL');
+    expect(flyout.getByText('37355 ms')).toBeInTheDocument();
+    expect(flyout.getByText(/^This query has finished\./)).toBeInTheDocument();
+    expect(flyout.queryByText(/Refresh to update/)).not.toBeInTheDocument();
+  });
+
+  it('lists the searches a finished PPL query ran from its entry', async () => {
+    await renderPage(
+      withFinishedPpl(
+        {
+          count: 2,
+          searches: [
+            childSearch(1640995200100, ['qibig'], 120, 2),
+            // A join's right side, which the text doesn't name with source=.
+            childSearch(1640995200200, ['qibig_right'], 95),
+          ],
+        },
+        { indices: ['qibig', 'qibig_right'] }
+      )
+    );
+    const row = within(rowOf(FINISHED_ID));
+    expect(row.getByText('qibig, qibig_right')).toBeInTheDocument();
+
+    row.getByText(FINISHED_ID).click();
+    const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    expect(
+      flyout.getByText('This query has finished. Its CPU and memory include the 2 searches it ran.')
+    ).toBeInTheDocument();
+    const searches = tableUnder(flyout.getByText('Searches'));
+    expect(searches.getByText('qibig')).toBeInTheDocument();
+    expect(searches.getByText('qibig_right')).toBeInTheDocument();
+    expect(searches.getByText('120.00 ms')).toBeInTheDocument();
+    expect(searches.getByText('2.00 ms')).toBeInTheDocument();
+    expect(searches.getAllByText('Completed')).toHaveLength(2);
+    // Their tasks have ended, so there are none to list.
+    expect(flyout.queryByText('Shard Tasks')).not.toBeInTheDocument();
+  });
+
+  it("shows a finished PPL query's searches as Query details shows them", async () => {
+    await renderPage(
+      withFinishedPpl(
+        {
+          count: 1,
+          searches: [
+            {
+              timestamp: 1640995200100,
+              indices: ['logs-a', 'logs-b'],
+              total_shards: 3,
+              latency_millis: 41,
+              cpu_nanos: 2.5e6,
+              memory_bytes: 1536,
+              failed: true,
+            },
+          ],
+        },
+        { indices: ['logs-a', 'logs-b'] }
+      )
+    );
+
+    within(rowOf(FINISHED_ID)).getByText(FINISHED_ID).click();
+    const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    const searches = tableUnder(
+      within(title.closest('.euiFlyout') as HTMLElement).getByText('Searches')
+    );
+    // The same columns, formats and separator as Query details' Searches table.
+    for (const column of [
+      'Timestamp',
+      'Indices',
+      'Latency',
+      'CPU Time',
+      'Memory Usage',
+      'Total Shards',
+      'Status',
+    ]) {
+      expect(searches.getAllByText(column).length).toBeGreaterThanOrEqual(1);
+    }
+    expect(searches.getByText('logs-a, logs-b')).toBeInTheDocument();
+    expect(searches.getByText('41.00 ms')).toBeInTheDocument();
+    expect(searches.getByText('2.50 ms')).toBeInTheDocument();
+    expect(searches.getByText('1.5 KB')).toBeInTheDocument();
+    expect(searches.getByText('3')).toBeInTheDocument();
+    expect(searches.getByText('Failed')).toBeInTheDocument();
+  });
+
+  it('shows every index a finished PPL query read, as its flyout does', async () => {
+    // The entry names the indices of all 150 searches; it lists only the first ones.
+    await renderPage(
+      withFinishedPpl(
+        {
+          count: 150,
+          searches: [
+            childSearch(1640995200100, ['qibig'], 120),
+            childSearch(1640995200200, ['qibig_right'], 95),
+          ],
+        },
+        { indices: ['qibig', 'qibig_right', 'qibig_late'] }
+      )
+    );
+    const row = within(rowOf(FINISHED_ID));
+    expect(row.getByText('qibig, qibig_right, qibig_late')).toBeInTheDocument();
+
+    row.getByText(FINISHED_ID).click();
+    const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    expect(flyout.getByText('qibig, qibig_right, qibig_late')).toBeInTheDocument();
+  });
+
+  it("leaves Total Shards out of a finished PPL query's flyout, but not a search's", async () => {
+    await renderPage(withFinishedPpl(undefined, { indices: ['qibig'], total_shards: 7 }));
+
+    within(rowOf(FINISHED_ID)).getByText(FINISHED_ID).click();
+    const pplTitle = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    // The shards are its searches', which Query details leaves out too.
+    expect(
+      within(pplTitle.closest('.euiFlyout') as HTMLElement).queryByText('Total Shards')
+    ).toBeNull();
+    cleanup();
+
+    await renderPage(withFinishedSearch({ total_shards: 7 }));
+    within(rowOf(SEARCH_ID)).getByText(SEARCH_ID).click();
+    const searchTitle = await screen.findByText(`Task ID - ${SEARCH_ID}`);
+    const flyout = within(searchTitle.closest('.euiFlyout') as HTMLElement);
+    expect(flyout.getByText('Total Shards')).toBeInTheDocument();
+    expect(flyout.getByText('7')).toBeInTheDocument();
+  });
+
+  it('shows no search type for a finished PPL query, as while it ran', async () => {
+    // Search type is hidden by default.
+    localStorage.setItem(
+      'queryInsights_live_visibleColumns',
+      JSON.stringify({ search_type: true })
+    );
+    // A row's cell under Search type, without the column name EUI repeats in each cell.
+    const searchTypeOf = (id: string) => {
+      const row = rowOf(id);
+      const headers = Array.from((row.closest('table') as HTMLElement).querySelectorAll('th'));
+      const index = headers.findIndex((th) => th.textContent?.includes('Search type'));
+      return row.querySelectorAll('td')[index].querySelector('.euiTableCellContent')?.textContent;
+    };
+
+    // The entry carries the search type Query Insights records for a PPL query, its searches'.
+    await renderPage(withFinishedPpl(undefined, { search_type: 'query_then_fetch' }));
+    expect(searchTypeOf(PPL_ID)).toBe('-');
+    expect(searchTypeOf(FINISHED_ID)).toBe('-');
+    cleanup();
+
+    await renderPage(withFinishedSearch({ search_type: 'query_then_fetch' }));
+    expect(searchTypeOf(SEARCH_ID)).toBe('query then fetch');
+  });
+
+  it('reads no index from a cut query text when the entry names them', async () => {
+    await renderPage(
+      withFinishedPpl(undefined, {
+        query_text: 'source=qib',
+        source_truncated: true,
+        indices: ['qibig'],
+      })
+    );
+
+    const row = within(rowOf(FINISHED_ID));
+    expect(row.getByText('qibig')).toBeInTheDocument();
+    expect(row.queryByText('qib')).not.toBeInTheDocument();
+  });
+
+  it("keeps the page of a finished PPL query's searches when the page refreshes", async () => {
+    // 25 searches, so the table has three pages of 10.
+    const searches = Array.from({ length: 25 }, (_, i) =>
+      childSearch(1640995200000 + i, [`idx_${String(i + 1).padStart(2, '0')}`], 10 + i)
+    );
+    const payload = withFinishedPpl({ count: 25, searches });
+    await renderPage(payload);
+    within(rowOf(FINISHED_ID)).getByText(FINISHED_ID).click();
+    const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    const flyout = title.closest('.euiFlyout') as HTMLElement;
+
+    await act(async () => {
+      (flyout.querySelector('[data-test-subj="pagination-button-1"]') as HTMLElement).click();
+    });
+    expect(tableUnder(within(flyout).getByText('Searches')).getByText('idx_11')).toBeTruthy();
+
+    // Each refresh reads the entry anew, as a new response does.
+    const calls = (retrieveLiveQueries as jest.Mock).mock.calls.length;
+    (retrieveLiveQueries as jest.Mock).mockImplementation(async () =>
+      JSON.parse(JSON.stringify(payload))
+    );
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(DEFAULT_REFRESH_INTERVAL + 100);
+    });
+    expect((retrieveLiveQueries as jest.Mock).mock.calls.length).toBeGreaterThan(calls);
+
+    const table = tableUnder(within(flyout).getByText('Searches'));
+    expect(table.getByText('idx_11')).toBeTruthy();
+    expect(table.queryByText('idx_01')).toBeNull();
+  });
+
+  it('says when a finished PPL query ran more searches than its entry lists', async () => {
+    await renderPage(withFinishedPpl({ count: 250, searches: [childSearch(1, ['qibig'], 120)] }));
+
+    within(rowOf(FINISHED_ID)).getByText(FINISHED_ID).click();
+    const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    expect(
+      flyout.getByText(
+        'This query has finished. Its CPU and memory include the 250 searches it ran. ' +
+          'The first 1 are listed.'
+      )
+    ).toBeInTheDocument();
+  });
+
+  it('says when no searches were recorded for a finished PPL query', async () => {
+    await renderPage(withFinishedPpl());
+
+    within(rowOf(FINISHED_ID)).getByText(FINISHED_ID).click();
+    const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    expect(
+      flyout.getByText('This query has finished. No searches were recorded for it.')
+    ).toBeInTheDocument();
+    expect(flyout.queryByText('Searches')).not.toBeInTheDocument();
+  });
+
+  it('tells a PPL query between searches has no running search', async () => {
+    await renderPage(stubLiveQueriesPpl.between_searches);
+
+    within(rowOf(PPL_ID)).getByText(PPL_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${PPL_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    expect(
+      flyout.getByText('No searches running at this moment. Refresh to update.')
+    ).toBeInTheDocument();
+    // Before any search finishes, there is nothing to count.
+    expect(flyout.queryByText('Finished Searches')).not.toBeInTheDocument();
+  });
+
+  // The searches a running PPL query has finished, as Live Queries reports them; their tasks are gone.
+  const SEARCHES_SO_FAR = { count: 604, cpu_nanos: 7891230000, memory_bytes: 9123456789 };
+  const withSearchesSoFar = <T extends { response: { live_queries: Array<{ id: string }> } }>(
+    payload: T
+  ) => ({
+    ...payload,
+    response: {
+      ...payload.response,
+      live_queries: payload.response.live_queries.map((q) =>
+        q.id === PPL_ID ? { ...q, finished_searches: SEARCHES_SO_FAR } : q
+      ),
+    },
+  });
+
+  const finishedSearchesOf = (title: HTMLElement) => {
+    const section = (title.closest('.euiFlyout') as HTMLElement).querySelector(
+      '[data-test-subj="task-detail-finished-searches"]'
+    );
+    if (!section) throw new Error('no finished searches section');
+    return within(section as HTMLElement);
+  };
+
+  it('shows the searches a running PPL query has finished beside the one it runs', async () => {
+    await renderPage(withSearchesSoFar(stubLiveQueriesPpl.running_search));
+
+    within(rowOf(PPL_ID)).getByText(PPL_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${PPL_ID}`);
+    const finished = finishedSearchesOf(title);
+    expect(
+      finished.getByText(
+        "604 searches have finished so far. Their CPU and memory are part of this query's usage."
+      )
+    ).toBeInTheDocument();
+    expect(finished.getByText('7891.23')).toBeInTheDocument();
+    expect(finished.getByText('9123456789')).toBeInTheDocument();
+    // The search it is running is still listed with its shard task.
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    expect(
+      tableUnder(flyout.getByText('Child Search Tasks')).getByText(SEARCH_TASK_ID)
+    ).toBeTruthy();
+  });
+
+  it('shows the searches a PPL query between searches has finished', async () => {
+    await renderPage(withSearchesSoFar(stubLiveQueriesPpl.between_searches));
+
+    within(rowOf(PPL_ID)).getByText(PPL_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${PPL_ID}`);
+    expect(finishedSearchesOf(title).getByText('Searches')).toBeInTheDocument();
+    expect(finishedSearchesOf(title).getByText('604')).toBeInTheDocument();
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    expect(
+      flyout.getByText('No searches running at this moment. Refresh to update.')
+    ).toBeInTheDocument();
+  });
+
+  // After Kill Query, Live Queries lists the query as cancelled until it stops.
+  const cancelling = <T extends { response: { live_queries: Array<{ id: string }> } }>(
+    payload: T
+  ) => ({
+    ...payload,
+    response: {
+      ...payload.response,
+      live_queries: payload.response.live_queries.map((q) =>
+        q.id === PPL_ID ? { ...q, status: 'cancelled' } : q
+      ),
+    },
+  });
+
+  it('still shows a PPL query as running after Kill Query, until it stops', async () => {
+    await renderPage(withSearchesSoFar(stubLiveQueriesPpl.running_search));
+    within(rowOf(PPL_ID)).getByText(PPL_ID).click();
+    const title = await screen.findByText(`Task ID - ${PPL_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+
+    mockLiveQueries(cancelling(withSearchesSoFar(stubLiveQueriesPpl.running_search)));
+    await act(async () => {
+      flyout.getByText('Kill Query').click();
+      await jest.advanceTimersByTimeAsync(100);
+    });
+
+    await waitFor(() => expect(flyout.getByText('cancelled')).toBeInTheDocument());
+    expect(flyout.queryByText(/This query has finished/)).not.toBeInTheDocument();
+    // The searches it has finished so far, and the one it still runs.
+    expect(finishedSearchesOf(title).getByText('604')).toBeInTheDocument();
+    expect(
+      tableUnder(flyout.getByText('Child Search Tasks')).getByText(SEARCH_TASK_ID)
+    ).toBeTruthy();
+  });
+
+  it('does not ask to refresh a PPL query being cancelled between searches', async () => {
+    await renderPage(cancelling(stubLiveQueriesPpl.between_searches));
+
+    within(rowOf(PPL_ID)).getByText(PPL_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${PPL_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    // A query being cancelled has no Refresh button.
+    expect(flyout.queryByText('Refresh')).not.toBeInTheDocument();
+    expect(flyout.getByText('No searches running at this moment.')).toBeInTheDocument();
+    expect(flyout.queryByText(/This query has finished/)).not.toBeInTheDocument();
+  });
+
+  it('says no task details were recorded for a finished search without them', async () => {
+    await renderPage(withFinishedSearch());
+
+    within(rowOf(SEARCH_ID)).getByText(SEARCH_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${SEARCH_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    expect(flyout.getByText('No task details were recorded for this query.')).toBeInTheDocument();
+    expect(flyout.queryByText(/Refresh to update/)).not.toBeInTheDocument();
+  });
+
+  it('marks the text of a finished PPL query cut to the max source length', async () => {
+    await renderPage(withFinishedPpl(undefined, { source_truncated: true }));
+
+    within(rowOf(FINISHED_ID)).getByText(FINISHED_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${FINISHED_ID}`);
+    expect(queryCodeOf(title)).toBe(PPL_TEXT + '\n...');
+  });
+
+  it('marks the source of a finished search cut to the max source length', async () => {
+    const cut = '{"query":{"match":{"title":"abc';
+    await renderPage(withFinishedSearch({ source: cut, source_truncated: true }));
+
+    within(rowOf(SEARCH_ID)).getByText(SEARCH_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${SEARCH_ID}`);
+    expect(queryCodeOf(title)).toBe(cut + '\n...');
+  });
+
+  it('filters by query source', async () => {
+    await renderPage(stubLiveQueriesPpl.running_search);
+    expect(rowOf(DSL_ID)).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText('Dynamic search bar'), {
+        target: { value: 'query_source = PPL' },
+      });
+    });
+
+    await waitFor(() => {
+      expect(rowOf(PPL_ID)).toBeInTheDocument();
+      expect(screen.queryByText(DSL_ID)).not.toBeInTheDocument();
+    });
+  });
+});
+
 describe('InflightQueries - table sorting', () => {
   const makeQuery = (
     id: string,
@@ -2472,7 +3114,7 @@ describe('InflightQueries - table sorting', () => {
             indices: ['orders-2024'],
             search_type: 'query_then_fetch',
             measurements: {
-              latency: { number: 3e9 },
+              latency: { number: 3000 },
               cpu: { number: 4e6 },
               memory: { number: 1024 },
             },

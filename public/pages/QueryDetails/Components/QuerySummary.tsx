@@ -29,11 +29,13 @@ import {
   BACKEND_ROLES,
   WLM_GROUP,
 } from '../../../../common/constants';
-import { calculateMetric } from '../../../../common/utils/MetricUtils';
+import { calculateMemory, calculateMetric } from '../../../../common/utils/MetricUtils';
 import { getOpaqueId } from '../../../../common/utils/QueryUtils';
+import { isDslQuery } from '../../../utils/query-formatter-utils';
+import { QUERY_SOURCE_BADGE_COLORS, finishedPplIndices } from '../../../utils/live-query-utils';
 
 // Panel component for displaying query detail values
-const PanelItem = ({ label, value }: { label: string; value: string | number }) => (
+const PanelItem = ({ label, value }: { label: string; value: React.ReactNode }) => (
   <EuiFlexItem>
     <EuiDescriptionList
       compressed={true}
@@ -88,6 +90,23 @@ const QuerySummary = ({
     backend_roles: backendRoles,
   } = query;
   const appId = getOpaqueId(labels, '');
+  // A PPL query's record names the indices its searches read, and their shards and search type,
+  // but no workload group. Its search type and shards describe its searches rather than the query,
+  // so the summary leaves them out. If it ran no search, its indices are the ones its text names.
+  // Its workload groups are its searches'.
+  const isPpl = !isDslQuery(query);
+  // PPL for a query the SQL plugin reported, else DSL, as in the Top N list.
+  const querySource = query.query_source || 'DSL';
+  const searches = query.child_searches?.searches || [];
+  const indexList =
+    indices && indices.length > 0
+      ? indices.toString()
+      : isPpl && typeof query.query_text === 'string'
+        ? finishedPplIndices(query.query_text, searches).join(',')
+        : '';
+  const wlmGroupId =
+    query.wlm_group_id ||
+    Array.from(new Set(searches.map((search) => search.wlm_group_id).filter(Boolean))).join(', ');
   return (
     <EuiPanel data-test-subj={'query-details-summary-section'}>
       <EuiTitle size="s">
@@ -106,16 +125,27 @@ const QuerySummary = ({
         />
         <PanelItem
           label={MEMORY_USAGE}
-          value={calculateMetric(measurements.memory?.number, measurements.memory?.count, 'B')}
+          value={calculateMemory(measurements.memory?.number, measurements.memory?.count)}
         />
-        <PanelItem label={INDICES} value={indices.toString()} />
-        <PanelItem label={SEARCH_TYPE} value={searchType.replaceAll('_', ' ')} />
-        <PanelItem label={NODE_ID} value={nodeId} />
-        <PanelItem label={TOTAL_SHARDS} value={totalShards} />
-        {appId && <PanelItem label={OPAQUE_ID} value={appId} />}
-        {wlmSupported && query.wlm_group_id && (
-          <PanelItem label={WLM_GROUP} value={query.wlm_group_id} />
+        <PanelItem
+          label="Query Source"
+          value={
+            <EuiBadge color={QUERY_SOURCE_BADGE_COLORS[querySource] ?? 'hollow'}>
+              {querySource}
+            </EuiBadge>
+          }
+        />
+        <PanelItem label={INDICES} value={indexList || '-'} />
+        {!isPpl && (
+          <PanelItem
+            label={SEARCH_TYPE}
+            value={searchType ? searchType.replaceAll('_', ' ') : '-'}
+          />
         )}
+        <PanelItem label={NODE_ID} value={nodeId} />
+        {!isPpl && <PanelItem label={TOTAL_SHARDS} value={totalShards ?? '-'} />}
+        {appId && <PanelItem label={OPAQUE_ID} value={appId} />}
+        {wlmSupported && wlmGroupId && <PanelItem label={WLM_GROUP} value={wlmGroupId} />}
         {statusSupported && (
           <EuiFlexItem>
             <EuiDescriptionList
