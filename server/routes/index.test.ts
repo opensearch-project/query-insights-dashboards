@@ -197,7 +197,7 @@ describe('POST /api/tasks/{taskId}/cancel', () => {
     await handler(makeCancelContext(request), { params: { taskId: 'n1:5' } }, response);
 
     expect(request).toHaveBeenCalledWith({ method: 'POST', path: '/_tasks/n1:5/_cancel' });
-    expect(response.ok).toHaveBeenCalledWith({ body: expect.objectContaining({ ok: true }) });
+    expect(response.ok).toHaveBeenCalledWith({ body: { ok: true } });
     expect(response.customError).not.toHaveBeenCalled();
   });
 
