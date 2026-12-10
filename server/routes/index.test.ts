@@ -9,6 +9,7 @@ import { IRouter, Logger } from '../../../../src/core/server';
 import { createDataSourceError } from '../../../../src/plugins/data_source/server/lib/error';
 import {
   QUERY_INSIGHTS_ACCESS_DENIED_TITLE,
+  QUERY_INSIGHTS_CANCEL_DENIED_MESSAGE,
   QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE,
   QUERY_INSIGHTS_SETTINGS_ACCESS_DENIED_TITLE,
   QUERY_INSIGHTS_SETTINGS_UPDATE_DENIED_TITLE,
@@ -497,7 +498,7 @@ const registerRoutes = (dataSourceEnabled = false) => {
     post: jest.fn(register('POST')),
     delete: jest.fn(register('DELETE')),
   } as any;
-  defineRoutes(router, dataSourceEnabled, {} as any);
+  defineRoutes(router, dataSourceEnabled, { error: jest.fn() } as any);
   return routes;
 };
 
@@ -572,8 +573,22 @@ describe('POST /api/tasks/{taskId}/cancel', () => {
 
     expect(response.customError).toHaveBeenCalledWith({
       statusCode: 403,
-      body: { message: 'forbidden' },
+      body: { message: QUERY_INSIGHTS_CANCEL_DENIED_MESSAGE },
     });
+  });
+
+  it('hides the user of a denied cancel', async () => {
+    const { handler } = registerRoutes()['POST /api/tasks/{taskId}/cancel'];
+    const request = jest.fn().mockRejectedValue(createResponseError(403, securityBody));
+    const response = makeErrorResponse();
+
+    await handler(makeCancelContext(request), { params: { taskId: 'n1:5' } }, response);
+
+    expect(response.customError).toHaveBeenCalledWith({
+      statusCode: 403,
+      body: { message: QUERY_INSIGHTS_CANCEL_DENIED_MESSAGE },
+    });
+    expect(JSON.stringify(response.customError.mock.calls)).not.toContain('User [');
   });
 });
 

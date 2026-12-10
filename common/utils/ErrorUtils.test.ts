@@ -4,7 +4,9 @@
  */
 
 import { ApiResponse, errors } from '@opensearch-project/opensearch';
+import { errors as LegacyErrors } from 'elasticsearch';
 import { HttpFetchError } from '../../../../src/core/public/http/http_fetch_error';
+import { QUERY_INSIGHTS_ACCESS_DENIED_TITLE } from '../constants';
 import {
   getErrorMessage,
   getErrorStatusCode,
@@ -24,6 +26,9 @@ const denial = (actions: string) => `no permissions for [${actions}] and ${userC
 const securityMessage = `[security_exception] ${denial('cluster:monitor/state')}`;
 const securityBody = createErrorBody('security_exception', denial('cluster:monitor/state'), 403);
 const dataSourceFailure = { ok: false, response: `Data Source Error: ${securityMessage}` };
+const blockReason = 'blocked by: [FORBIDDEN/6/cluster read-only (api)];';
+const blockMessage = `[cluster_block_exception] ${blockReason}`;
+const blockBody = createErrorBody('cluster_block_exception', blockReason, 403);
 
 // What the opensearch-js client rejects with on the server.
 const createResponseError = (statusCode: number, body: unknown) =>
@@ -34,6 +39,21 @@ const createResponseError = (statusCode: number, body: unknown) =>
     warnings: null,
     meta: {} as ApiResponse['meta'],
   });
+
+const LegacyStatusErrors = LegacyErrors as unknown as Record<
+  number,
+  new (error: unknown, metadata: { statusCode: number; response?: string }) => Error
+>;
+
+// The legacy client rejects with a '[type] reason' message, the raw response and its parsed body.
+const createLegacyError = (statusCode: number, body: unknown) =>
+  Object.assign(
+    new LegacyStatusErrors[statusCode]((body as { error?: unknown } | undefined)?.error, {
+      statusCode,
+      response: typeof body === 'string' ? body : JSON.stringify(body),
+    }),
+    { body, status: statusCode }
+  );
 
 // What core.http rejects with in the browser when a route returns an error response.
 const createHttpFetchError = (statusCode: number, statusText: string, body?: unknown) =>
@@ -82,11 +102,30 @@ describe('ErrorUtils', () => {
     expect(isForbiddenError(new Error('Service unavailable'))).toBe(false);
   });
 
-  describe('cluster blocks', () => {
-    const blockReason = 'blocked by: [FORBIDDEN/6/cluster read-only (api)];';
-    const blockMessage = `[cluster_block_exception] ${blockReason}`;
-    const blockBody = createErrorBody('cluster_block_exception', blockReason, 403);
+  // The same OpenSearch response as each client rejects with it. This plugin's server sanitizes a
+  // denial before the browser sees it and passes a cluster block through.
+  it.each([
+    ['a legacy client denial', createLegacyError(403, securityBody), true, true],
+    ['an opensearch-js denial', createResponseError(403, securityBody), true, true],
+    [
+      'a browser denial',
+      createServerForbiddenError(QUERY_INSIGHTS_ACCESS_DENIED_TITLE),
+      true,
+      false,
+    ],
+    ['a legacy client cluster block', createLegacyError(403, blockBody), false, false],
+    ['an opensearch-js cluster block', createResponseError(403, blockBody), false, false],
+    ['a browser cluster block', createServerForbiddenError(blockMessage), false, false],
+  ])('classifies %s', (_description, error, forbidden, securityException) => {
+    expect(getErrorStatusCode(error)).toBe(403);
+    expect(isForbiddenError(error)).toBe(forbidden);
+    expect(isSecurityExceptionError(error)).toBe(securityException);
+    expect(getMissingPermissions(error)).toBe(
+      securityException ? 'cluster:monitor/state' : undefined
+    );
+  });
 
+  describe('cluster blocks', () => {
     it.each([
       ['a legacy error', { statusCode: 403, message: blockMessage, body: blockBody }],
       ['an opensearch-js response error', createResponseError(403, blockBody)],

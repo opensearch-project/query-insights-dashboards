@@ -102,6 +102,11 @@ export const QUERY_INSIGHTS_SETTINGS_REQUEST_FAILED_MESSAGE =
   'Unable to retrieve Query Insights settings.';
 export const QUERY_INSIGHTS_SETTINGS_UPDATE_FAILED_MESSAGE =
   'Unable to update Query Insights settings.';
+export const QUERY_INSIGHTS_CANCEL_DENIED_MESSAGE = "You don't have permission to cancel queries.";
+export const QUERY_INSIGHTS_CANCEL_FAILED_MESSAGE = 'Unable to cancel the query.';
+export const WLM_ACCESS_DENIED_MESSAGE =
+  "You don't have permission to view workload management data.";
+export const WLM_REQUEST_FAILED_MESSAGE = 'Unable to retrieve workload management data.';
 export const WLM_GROUP_ID_PARAM = 'wlmGroupId';
 export const ALL_WORKLOAD_GROUPS_TEXT = 'All workload groups';
 export const DEFAULT_WORKLOAD_GROUP = 'DEFAULT_WORKLOAD_GROUP';

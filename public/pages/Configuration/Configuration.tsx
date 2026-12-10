@@ -261,6 +261,7 @@ const Configuration = ({
     remoteEnabled !== remoteExporterSettingMap.remoteExporter.enabled ||
     remoteRepository !== remoteExporterSettingMap.remoteExporter.repository ||
     remotePath !== remoteExporterSettingMap.remoteExporter.path;
+  // Recomputed on every render. Only the settings effect below reads it, in the same commit.
   hasLocalEdits.current = settingsDataSourceChanged.current ? false : isChanged;
 
   useEffect(() => {

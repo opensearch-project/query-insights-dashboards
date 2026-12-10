@@ -332,6 +332,27 @@ describe('Configuration Component', () => {
     expect(getTopNSizeConfiguration()[0]).toHaveValue(7);
   });
 
+  it.each([
+    { name: 'while its settings load', loadingFirst: true },
+    { name: 'together with its settings', loadingFirst: false },
+  ])('discards an unsaved draft when another data source is picked $name', ({ loadingFirst }) => {
+    const { rerender } = renderConfiguration();
+    fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '9' } });
+
+    if (loadingFirst) {
+      rerender(getConfigurationView({ dataSource: sourceB, configurationLoadState: 'loading' }));
+    }
+    rerender(
+      getConfigurationView({
+        dataSource: sourceB,
+        latencySettings: { ...defaultLatencySettings, currTopN: '7' },
+      })
+    );
+
+    expect(getTopNSizeConfiguration()[0]).toHaveValue(7);
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+  });
+
   it('shows an access-denied message instead of editable defaults when settings cannot be read', () => {
     renderConfiguration({ configurationLoadState: 'accessDenied' });
 

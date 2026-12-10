@@ -8,6 +8,8 @@ import { IRouter, Logger, OpenSearchDashboardsResponseFactory } from '../../../.
 import {
   EXPORTER_TYPE,
   QUERY_INSIGHTS_ACCESS_DENIED_TITLE,
+  QUERY_INSIGHTS_CANCEL_DENIED_MESSAGE,
+  QUERY_INSIGHTS_CANCEL_FAILED_MESSAGE,
   QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE,
   QUERY_INSIGHTS_SETTINGS_ACCESS_DENIED_TITLE,
   QUERY_INSIGHTS_SETTINGS_REQUEST_FAILED_MESSAGE,
@@ -496,13 +498,15 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
 
         return response.ok({ body: { ok: true } });
       } catch (error) {
-        console.error(error?.message);
-        return response.customError({
-          statusCode: error.statusCode ?? 500,
-          body: {
-            message: error.message || 'Internal server error',
-          },
-        });
+        // Live Queries and Task details show this message. A security exception names the user.
+        return queryInsightsErrorResponse(
+          response,
+          logger,
+          'Unable to cancel task',
+          error,
+          QUERY_INSIGHTS_CANCEL_DENIED_MESSAGE,
+          QUERY_INSIGHTS_CANCEL_FAILED_MESSAGE
+        );
       }
     }
   );

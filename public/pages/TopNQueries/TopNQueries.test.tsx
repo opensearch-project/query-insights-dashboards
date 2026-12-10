@@ -593,6 +593,27 @@ describe('TopNQueries Component', () => {
     await waitFor(() => expect(mockQueryInsightsProps?.loading).toBe(false));
   });
 
+  it('reloads a switched data source with the time range picked before the switch', async () => {
+    const range = { start: '2025-01-01T00:00:00.000Z', end: '2025-01-08T00:00:00.000Z' };
+    mockSettingsReads(() => latencyOnlySettings());
+    renderTopNQueries(QUERY_INSIGHTS);
+    await waitFor(() => expect(mockQueryInsightsProps?.loading).toBe(false));
+    act(() => {
+      mockQueryInsightsProps!.onTimeChange(range);
+    });
+    await waitFor(() => expect(mockQueryInsightsProps?.loading).toBe(false));
+    (mockCore.http.get as jest.Mock).mockClear();
+
+    selectDataSource('source-b');
+    await act(async () => {
+      await mockQueryInsightsProps!.onDataSourceChange();
+    });
+
+    expect(mockCore.http.get).toHaveBeenCalledWith('/api/top_queries/latency', {
+      query: { from: range.start, to: range.end, dataSourceId: 'source-b', verbose: false },
+    });
+  });
+
   it('fetches queries for all metrics in retrieveQueries', async () => {
     setUpDefaultEnabledSettings();
     const container = renderTopNQueries(QUERY_INSIGHTS);
