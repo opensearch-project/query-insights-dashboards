@@ -29,6 +29,8 @@ jest.mock('../../utils/version-utils', () => ({
 // Security plugin probe: default to available so user-info columns render deterministically
 // and the async probe doesn't leak state updates across tests.
 jest.mock('../../utils/datasource-utils', () => ({
+  // The data source picker uses the real URL helpers.
+  ...jest.requireActual('../../utils/datasource-utils'),
   getSecurityPluginStatus: jest.fn().mockResolvedValue('available'),
 }));
 
@@ -43,6 +45,9 @@ const mockCore = {
   },
   application: {
     navigateToApp: mockNavigateToApp,
+  },
+  savedObjects: {
+    client: {},
   },
 } as any;
 
@@ -60,6 +65,7 @@ const mockDataSourceContext = {
 };
 
 const mockRetrieveQueries = jest.fn();
+const mockOnDataSourceChange = jest.fn();
 
 const mockHttp = {
   get: jest.fn(),
@@ -108,7 +114,10 @@ const clickTypeOption = async (label: 'group' | 'query') => {
   fireEvent.click(btn);
 };
 
-const renderQueryInsights = (initialEntries = ['/'], queries = sampleQueries) =>
+const renderQueryInsights = (
+  initialEntries = ['/'],
+  { queries = sampleQueries, accessDenied = false, depsStart = {} as any } = {}
+) =>
   render(
     <MemoryRouter initialEntries={initialEntries}>
       <DataSourceContext.Provider value={mockDataSourceContext}>
@@ -120,11 +129,13 @@ const renderQueryInsights = (initialEntries = ['/'], queries = sampleQueries) =>
           currStart="now-15m"
           currEnd="now"
           retrieveQueries={mockRetrieveQueries}
+          onDataSourceChange={mockOnDataSourceChange}
           // @ts-ignore
           core={mockCoreWithHttp}
-          depsStart={{} as any}
+          depsStart={depsStart}
           params={{} as any}
           dataSourceManagement={dataSourceManagementMock}
+          accessDenied={accessDenied}
         />
       </DataSourceContext.Provider>
     </MemoryRouter>
@@ -143,6 +154,42 @@ describe('QueryInsights Component', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     localStorage.clear();
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('shows an access-denied callout instead of the empty dashboard', () => {
+    renderQueryInsights(['/'], { accessDenied: true });
+
+    const alert = screen.getByRole('alert');
+    expect(
+      within(alert).getByRole('heading', {
+        level: 2,
+        name: "You don't have permission to view Query Insights data.",
+      })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Ask your administrator to grant the required Query Insights read permission.'
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByPlaceholderText('e.g. latency >= 100 AND type = query')
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+
+  it('delegates a data source change to the parent refresh handler', () => {
+    renderQueryInsights(['/'], { depsStart: { dataSource: { dataSourceEnabled: true } } });
+
+    const dataSourceMenuProps = (dataSourceMenuMock as jest.Mock).mock.calls[0][0];
+    act(() => {
+      dataSourceMenuProps.componentConfig.onSelectedDataSources([
+        { id: 'next-source', label: 'Next source' },
+      ]);
+    });
+
+    expect(mockOnDataSourceChange).toHaveBeenCalledTimes(1);
+    expect(mockRetrieveQueries).not.toHaveBeenCalled();
   });
 
   describe('WLM group URL parameter extraction', () => {
@@ -243,6 +290,7 @@ describe('QueryInsights Component', () => {
               currStart="now-15m"
               currEnd="now"
               retrieveQueries={mockRetrieveQueries}
+              onDataSourceChange={mockOnDataSourceChange}
               // @ts-ignore
               core={mockCoreWithHttp}
               depsStart={{} as any}
@@ -443,7 +491,7 @@ describe('QueryInsights Component', () => {
 
     it('shows whether each query is PPL or DSL', async () => {
       await act(async () => {
-        renderQueryInsights(['/'], [pplQuery, ...sampleQueries]);
+        renderQueryInsights(['/'], { queries: [pplQuery, ...sampleQueries] });
       });
 
       await waitFor(() =>
@@ -469,7 +517,7 @@ describe('QueryInsights Component', () => {
         wlm_group_id: undefined,
       };
       await act(async () => {
-        renderQueryInsights(['/'], [pplWithoutGroup, searchWithoutGroup]);
+        renderQueryInsights(['/'], { queries: [pplWithoutGroup, searchWithoutGroup] });
       });
 
       await waitFor(() =>
@@ -484,7 +532,7 @@ describe('QueryInsights Component', () => {
     it('counts a PPL query under N/A in the chart by WLM group', async () => {
       mockHttp.get.mockResolvedValue({ workload_groups: [] });
       await act(async () => {
-        renderQueryInsights(['/'], [pplWithoutGroup, ...sampleQueries]);
+        renderQueryInsights(['/'], { queries: [pplWithoutGroup, ...sampleQueries] });
       });
 
       const groupBySelect = screen.getAllByRole('combobox')[0];
@@ -527,7 +575,7 @@ describe('QueryInsights Component', () => {
     it("shows N/A as a PPL query's search type and total shards", async () => {
       showSearchColumns();
       await act(async () => {
-        renderQueryInsights(['/'], [pplWithSearchValues, searchWithValues]);
+        renderQueryInsights(['/'], { queries: [pplWithSearchValues, searchWithValues] });
       });
 
       await waitFor(() =>
@@ -543,7 +591,9 @@ describe('QueryInsights Component', () => {
     it('matches a PPL query by neither search type nor total shards', async () => {
       const otherSearch = { ...sampleQueries[0], id: 'dsl-other', group_by: 'NONE' };
       await act(async () => {
-        renderQueryInsights(['/'], [pplWithSearchValues, searchWithValues, otherSearch]);
+        renderQueryInsights(['/'], {
+          queries: [pplWithSearchValues, searchWithValues, otherSearch],
+        });
       });
 
       // The PPL query's record has values both filters match.
@@ -567,7 +617,7 @@ describe('QueryInsights Component', () => {
     it('sorts a PPL query last by search type and by total shards', async () => {
       showSearchColumns();
       await act(async () => {
-        renderQueryInsights(['/'], [pplWithSearchValues, searchWithValues]);
+        renderQueryInsights(['/'], { queries: [pplWithSearchValues, searchWithValues] });
       });
       await waitFor(() =>
         expect(within(mainTable()).getByText('ppl-record-1')).toBeInTheDocument()
@@ -593,7 +643,7 @@ describe('QueryInsights Component', () => {
 
     it('filters by query source', async () => {
       await act(async () => {
-        renderQueryInsights(['/'], [pplQuery, ...sampleQueries]);
+        renderQueryInsights(['/'], { queries: [pplQuery, ...sampleQueries] });
       });
 
       await act(async () => {
@@ -1053,6 +1103,7 @@ describe('QueryInsights Component', () => {
                 currStart="now-15m"
                 currEnd="now"
                 retrieveQueries={mockRetrieveQueries}
+                onDataSourceChange={mockOnDataSourceChange}
                 // @ts-ignore
                 core={mockCoreWithHttp}
                 depsStart={{} as any}
@@ -1090,6 +1141,7 @@ describe('QueryInsights Component', () => {
               currStart="now-15m"
               currEnd="now"
               retrieveQueries={mockRetrieveQueries}
+              onDataSourceChange={mockOnDataSourceChange}
               // @ts-ignore
               core={mockCoreWithHttp}
               depsStart={{} as any}
@@ -1210,6 +1262,7 @@ describe('QueryInsights - user-info column interactions', () => {
             currStart="now-15m"
             currEnd="now"
             retrieveQueries={mockRetrieveQueries}
+            onDataSourceChange={mockOnDataSourceChange}
             // @ts-ignore
             core={mockCoreWithHttp}
             depsStart={{} as any}
@@ -1355,6 +1408,7 @@ describe('QueryInsights - user-info column interactions', () => {
             currStart="now-15m"
             currEnd="now"
             retrieveQueries={mockRetrieveQueries}
+            onDataSourceChange={mockOnDataSourceChange}
             // @ts-ignore
             core={mockCoreWithHttp}
             depsStart={{} as any}

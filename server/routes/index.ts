@@ -4,9 +4,84 @@
  */
 
 import { schema } from '@osd/config-schema';
-import { IRouter, Logger } from '../../../../src/core/server';
-import { EXPORTER_TYPE } from '../../common/constants';
+import { IRouter, Logger, OpenSearchDashboardsResponseFactory } from '../../../../src/core/server';
+import {
+  EXPORTER_TYPE,
+  QUERY_INSIGHTS_ACCESS_DENIED_TITLE,
+  QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE,
+  QUERY_INSIGHTS_SETTINGS_ACCESS_DENIED_TITLE,
+  QUERY_INSIGHTS_SETTINGS_REQUEST_FAILED_MESSAGE,
+  QUERY_INSIGHTS_SETTINGS_UPDATE_DENIED_TITLE,
+  QUERY_INSIGHTS_SETTINGS_UPDATE_FAILED_MESSAGE,
+} from '../../common/constants';
+import {
+  getErrorMessage,
+  getErrorStatusCode,
+  getMissingPermissions,
+  isFailedResponse,
+  isForbiddenError,
+  isSecurityExceptionError,
+} from '../../common/utils/ErrorUtils';
 import { getTaskCancelFailure } from './taskCancelUtils';
+
+const queryInsightsErrorResponse = (
+  response: OpenSearchDashboardsResponseFactory,
+  logger: Logger,
+  operation: string,
+  error: unknown,
+  accessDeniedMessage = QUERY_INSIGHTS_ACCESS_DENIED_TITLE,
+  requestFailedMessage = QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE
+) => {
+  const statusCode = getErrorStatusCode(error);
+  const forbidden = isForbiddenError(error);
+  const securityException = isSecurityExceptionError(error);
+  const responseStatusCode = forbidden ? 403 : (statusCode ?? 500);
+  const errorMessage = getErrorMessage(error);
+  const missingPermissions = getMissingPermissions(error);
+
+  logger.error(
+    forbidden || securityException
+      ? `${operation}: security request failed with status ${responseStatusCode}${
+          missingPermissions ? ` (missing permissions [${missingPermissions}])` : ''
+        }`
+      : `${operation}: ${errorMessage ?? 'Unknown error'}`
+  );
+
+  return response.customError({
+    statusCode: responseStatusCode,
+    body: {
+      message: forbidden
+        ? accessDeniedMessage
+        : securityException
+          ? requestFailedMessage
+          : (errorMessage ?? 'Internal server error'),
+    },
+  });
+};
+
+const queryInsightsResponse = (
+  response: OpenSearchDashboardsResponseFactory,
+  logger: Logger,
+  operation: string,
+  result: unknown,
+  accessDeniedMessage = QUERY_INSIGHTS_ACCESS_DENIED_TITLE,
+  requestFailedMessage = QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE
+) =>
+  isFailedResponse(result)
+    ? queryInsightsErrorResponse(
+        response,
+        logger,
+        operation,
+        result,
+        accessDeniedMessage,
+        requestFailedMessage
+      )
+    : response.ok({
+        body: {
+          ok: true,
+          response: result,
+        },
+      });
 
 export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger: Logger) {
   router.get(
@@ -24,32 +99,16 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           const client =
             context.queryInsights_plugin.queryInsightsClient.asScoped(request).callAsCurrentUser;
           const res = await client('queryInsights.getTopNQueries');
-          return response.ok({
-            body: {
-              ok: true,
-              response: res,
-            },
-          });
+          return queryInsightsResponse(response, logger, 'Unable to get top queries', res);
         } else {
           const client = context.dataSource.opensearch.legacy.getClient(
             request.query?.dataSourceId
           );
           const res = await client.callAPI('queryInsights.getTopNQueries', {});
-          return response.ok({
-            body: {
-              ok: true,
-              response: res,
-            },
-          });
+          return queryInsightsResponse(response, logger, 'Unable to get top queries', res);
         }
       } catch (error) {
-        console.error('Unable to get top queries: ', error?.message);
-        return response.customError({
-          statusCode: error.statusCode ?? 500,
-          body: {
-            message: error.message || 'Internal server error',
-          },
-        });
+        return queryInsightsErrorResponse(response, logger, 'Unable to get top queries', error);
       }
     }
   );
@@ -78,12 +137,12 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
             id != null
               ? await client('queryInsights.getTopNQueriesLatencyForId', params)
               : await client('queryInsights.getTopNQueriesLatency', params);
-          return response.ok({
-            body: {
-              ok: true,
-              response: res,
-            },
-          });
+          return queryInsightsResponse(
+            response,
+            logger,
+            'Unable to get top queries (latency)',
+            res
+          );
         } else {
           const client = context.dataSource.opensearch.legacy.getClient(
             request.query?.dataSourceId
@@ -92,21 +151,20 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
             id != null
               ? await client.callAPI('queryInsights.getTopNQueriesLatencyForId', params)
               : await client.callAPI('queryInsights.getTopNQueriesLatency', params);
-          return response.ok({
-            body: {
-              ok: true,
-              response: res,
-            },
-          });
+          return queryInsightsResponse(
+            response,
+            logger,
+            'Unable to get top queries (latency)',
+            res
+          );
         }
       } catch (error) {
-        console.error('Unable to get top queries (latency): ', error?.message);
-        return response.customError({
-          statusCode: error.statusCode ?? 500,
-          body: {
-            message: error.message || 'Internal server error',
-          },
-        });
+        return queryInsightsErrorResponse(
+          response,
+          logger,
+          'Unable to get top queries (latency)',
+          error
+        );
       }
     }
   );
@@ -136,12 +194,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
             id != null
               ? await client('queryInsights.getTopNQueriesCpuForId', params)
               : await client('queryInsights.getTopNQueriesCpu', params);
-          return response.ok({
-            body: {
-              ok: true,
-              response: res,
-            },
-          });
+          return queryInsightsResponse(response, logger, 'Unable to get top queries (cpu)', res);
         } else {
           const client = context.dataSource.opensearch.legacy.getClient(
             request.query?.dataSourceId
@@ -150,21 +203,15 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
             id != null
               ? await client.callAPI('queryInsights.getTopNQueriesCpuForId', params)
               : await client.callAPI('queryInsights.getTopNQueriesCpu', params);
-          return response.ok({
-            body: {
-              ok: true,
-              response: res,
-            },
-          });
+          return queryInsightsResponse(response, logger, 'Unable to get top queries (cpu)', res);
         }
       } catch (error) {
-        console.error('Unable to get top queries (cpu): ', error?.message);
-        return response.customError({
-          statusCode: error.statusCode ?? 500,
-          body: {
-            message: error.message || 'Internal server error',
-          },
-        });
+        return queryInsightsErrorResponse(
+          response,
+          logger,
+          'Unable to get top queries (cpu)',
+          error
+        );
       }
     }
   );
@@ -193,12 +240,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
             id != null
               ? await client('queryInsights.getTopNQueriesMemoryForId', params)
               : await client('queryInsights.getTopNQueriesMemory', params);
-          return response.ok({
-            body: {
-              ok: true,
-              response: res,
-            },
-          });
+          return queryInsightsResponse(response, logger, 'Unable to get top queries (memory)', res);
         } else {
           const client = context.dataSource.opensearch.legacy.getClient(
             request.query?.dataSourceId
@@ -207,21 +249,15 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
             id != null
               ? await client.callAPI('queryInsights.getTopNQueriesMemoryForId', params)
               : await client.callAPI('queryInsights.getTopNQueriesMemory', params);
-          return response.ok({
-            body: {
-              ok: true,
-              response: res,
-            },
-          });
+          return queryInsightsResponse(response, logger, 'Unable to get top queries (memory)', res);
         }
       } catch (error) {
-        console.error('Unable to get top queries (memory): ', error?.message);
-        return response.customError({
-          statusCode: error.statusCode ?? 500,
-          body: {
-            message: error.message || 'Internal server error',
-          },
-        });
+        return queryInsightsErrorResponse(
+          response,
+          logger,
+          'Unable to get top queries (memory)',
+          error
+        );
       }
     }
   );
@@ -241,32 +277,37 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           const client =
             context.queryInsights_plugin.queryInsightsClient.asScoped(request).callAsCurrentUser;
           const res = await client('queryInsights.getSettings', { include_defaults: true });
-          return response.ok({
-            body: {
-              ok: true,
-              response: res,
-            },
-          });
+          return queryInsightsResponse(
+            response,
+            logger,
+            'Unable to get Query Insights settings',
+            res,
+            QUERY_INSIGHTS_SETTINGS_ACCESS_DENIED_TITLE,
+            QUERY_INSIGHTS_SETTINGS_REQUEST_FAILED_MESSAGE
+          );
         } else {
           const client = context.dataSource.opensearch.legacy.getClient(
             request.query?.dataSourceId
           );
           const res = await client.callAPI('queryInsights.getSettings', { include_defaults: true });
-          return response.ok({
-            body: {
-              ok: true,
-              response: res,
-            },
-          });
+          return queryInsightsResponse(
+            response,
+            logger,
+            'Unable to get Query Insights settings',
+            res,
+            QUERY_INSIGHTS_SETTINGS_ACCESS_DENIED_TITLE,
+            QUERY_INSIGHTS_SETTINGS_REQUEST_FAILED_MESSAGE
+          );
         }
       } catch (error) {
-        console.error('Unable to get top queries: ', error?.message);
-        return response.customError({
-          statusCode: error.statusCode ?? 500,
-          body: {
-            message: error.message || 'Internal server error',
-          },
-        });
+        return queryInsightsErrorResponse(
+          response,
+          logger,
+          'Unable to get Query Insights settings',
+          error,
+          QUERY_INSIGHTS_SETTINGS_ACCESS_DENIED_TITLE,
+          QUERY_INSIGHTS_SETTINGS_REQUEST_FAILED_MESSAGE
+        );
       }
     }
   );
@@ -329,32 +370,37 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           const client =
             context.queryInsights_plugin.queryInsightsClient.asScoped(request).callAsCurrentUser;
           const res = await client('queryInsights.setSettings', params);
-          return response.ok({
-            body: {
-              ok: true,
-              response: res,
-            },
-          });
+          return queryInsightsResponse(
+            response,
+            logger,
+            'Unable to update Query Insights settings',
+            res,
+            QUERY_INSIGHTS_SETTINGS_UPDATE_DENIED_TITLE,
+            QUERY_INSIGHTS_SETTINGS_UPDATE_FAILED_MESSAGE
+          );
         } else {
           const client = context.dataSource.opensearch.legacy.getClient(
             request.query?.dataSourceId
           );
           const res = await client.callAPI('queryInsights.setSettings', params);
-          return response.ok({
-            body: {
-              ok: true,
-              response: res,
-            },
-          });
+          return queryInsightsResponse(
+            response,
+            logger,
+            'Unable to update Query Insights settings',
+            res,
+            QUERY_INSIGHTS_SETTINGS_UPDATE_DENIED_TITLE,
+            QUERY_INSIGHTS_SETTINGS_UPDATE_FAILED_MESSAGE
+          );
         }
       } catch (error) {
-        console.error('Unable to set settings: ', error?.message);
-        return response.customError({
-          statusCode: error.statusCode ?? 500,
-          body: {
-            message: error.message || 'Internal server error',
-          },
-        });
+        return queryInsightsErrorResponse(
+          response,
+          logger,
+          'Unable to update Query Insights settings',
+          error,
+          QUERY_INSIGHTS_SETTINGS_UPDATE_DENIED_TITLE,
+          QUERY_INSIGHTS_SETTINGS_UPDATE_FAILED_MESSAGE
+        );
       }
     }
   );
@@ -406,24 +452,13 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
             : await client.callAPI('queryInsights.getLiveQueries', params);
         }
 
-        if (!res || res.ok === false) {
-          throw new Error(res?.error || 'Query Insights service returned an error');
+        if (!res) {
+          throw new Error('Query Insights service returned an error');
         }
 
-        return response.ok({
-          body: {
-            ok: true,
-            response: res,
-          },
-        });
+        return queryInsightsResponse(response, logger, 'Unable to get live queries', res);
       } catch (error) {
-        console.error('Unable to get live queries: ', error?.message);
-        return response.customError({
-          statusCode: error.statusCode ?? 500,
-          body: {
-            message: error.message || 'Internal server error',
-          },
-        });
+        return queryInsightsErrorResponse(response, logger, 'Unable to get live queries', error);
       }
     }
   );
@@ -490,13 +525,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           },
         });
       } catch (error) {
-        console.error('Unable to get cluster version: ', error?.message);
-        return response.customError({
-          statusCode: error.statusCode ?? 500,
-          body: {
-            message: error.message || 'Internal server error',
-          },
-        });
+        return queryInsightsErrorResponse(response, logger, 'Unable to get cluster version', error);
       }
     }
   );
@@ -599,11 +628,12 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           return response.ok({ body: { ok: true, response: res } });
         }
       } catch (error) {
-        console.error('Unable to get snapshot repositories: ', error?.message);
-        return response.customError({
-          statusCode: error.statusCode ?? 500,
-          body: { message: error.message || 'Internal server error' },
-        });
+        return queryInsightsErrorResponse(
+          response,
+          logger,
+          'Unable to get snapshot repositories',
+          error
+        );
       }
     }
   );
@@ -632,11 +662,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           return response.ok({ body: { ok: true, response: res } });
         }
       } catch (error) {
-        console.error('Unable to get cat plugins: ', error?.message);
-        return response.customError({
-          statusCode: error.statusCode ?? 500,
-          body: { message: error.message || 'Internal server error' },
-        });
+        return queryInsightsErrorResponse(response, logger, 'Unable to get cat plugins', error);
       }
     }
   );
@@ -707,7 +733,14 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
             body: { ok: true, available: isHealthBodyAvailable(errorBody), response: errorBody },
           });
         }
-        return response.ok({ body: { ok: false, error: error?.message ?? String(error) } });
+        return response.ok({
+          body: {
+            ok: false,
+            error: isSecurityExceptionError(error)
+              ? QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE
+              : (error?.message ?? String(error)),
+          },
+        });
       }
     }
   );

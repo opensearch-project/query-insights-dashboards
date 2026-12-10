@@ -3,10 +3,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { errors as LegacyErrors } from 'elasticsearch';
+import { DataSourceError } from '../../../../src/plugins/data_source/common/data_sources/error';
+import { QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE } from '../../common/constants';
 import { defineWlmRoutes } from './wlmRoutes';
 import '@testing-library/jest-dom';
 
 type Handler = (ctx: any, req: any, res: any) => Promise<any> | any;
+
+const AuthorizationException = LegacyErrors.AuthorizationException as unknown as new (
+  error: unknown,
+  metadata: { statusCode: number; body: unknown }
+) => Error;
+
+// The legacy client's error for a security plugin denial. Its message names the user.
+const createLegacySecurityError = () => {
+  const reason = 'no permissions for [cluster:monitor/state] and User [name=alice]';
+  const error = { type: 'security_exception', reason };
+  return new AuthorizationException(error, { statusCode: 403, body: { error, status: 403 } });
+};
 
 const expectNoMeta = (body: any) => {
   expect(body).toBeDefined();
@@ -42,8 +57,10 @@ describe.each<[boolean]>([[true], [false]])(
       const mockDsGetSettings = jest.fn();
       const mockCoreGetSettings = jest.fn();
 
+      // The plugin registers its logger and WLM client under wlm_plugin.
       const ctx = {
         wlm_plugin: {
+          logger: { error: jest.fn() },
           wlmClient: {
             asScoped: jest.fn(() => ({ callAsCurrentUser: mockWlmCall })),
           },
@@ -132,13 +149,12 @@ describe.each<[boolean]>([[true], [false]])(
         statusCode: 403,
       });
       mockWlmCall.mockRejectedValue(err);
-      jest.spyOn(console, 'error').mockImplementation(() => {});
 
       await handler(ctx, { query: {} }, res);
 
       expect(res.customError).toHaveBeenCalledWith({
         statusCode: 403,
-        body: { message: 'Failed to fetch WLM stats: [security_exception] no permissions' },
+        body: { message: `Failed to fetch WLM stats: ${QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE}` },
       });
     });
 
@@ -232,6 +248,41 @@ describe.each<[boolean]>([[true], [false]])(
       const body = res.ok.mock.calls[0][0].body;
       expect(body).toEqual({ workload_groups: [{ name: 'DEFAULT_WORKLOAD_GROUP' }] });
       expectNoMeta(body);
+    });
+
+    // Top N and Live Queries load these routes, so their errors must not name the user.
+    const loadRoutes: Array<[string, string, boolean]> = [
+      ['GET /api/_wlm/stats', 'Failed to fetch WLM stats', true],
+      ['GET /api/_wlm/workload_group', 'Failed to fetch workload groups', false],
+    ];
+
+    test.each(loadRoutes)('%s hides the user of a permission error', async (route, prefix, log) => {
+      const { ctx, mockWlmCall, mockDsCallAPI } = makeCtx();
+      const res = makeRes();
+      mockWlmCall.mockRejectedValue(createLegacySecurityError());
+      mockDsCallAPI.mockRejectedValue(new DataSourceError(createLegacySecurityError()));
+
+      await REG[route](ctx, { query: { dataSourceId: 'ds-1' } }, res);
+
+      const message = `${prefix}: ${QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE}`;
+      expect(res.customError).toHaveBeenCalledWith({ statusCode: 403, body: { message } });
+      expect(ctx.wlm_plugin.logger.error.mock.calls).toEqual(log ? [[message]] : []);
+      const calls = [res.customError.mock.calls, ctx.wlm_plugin.logger.error.mock.calls];
+      expect(JSON.stringify(calls)).not.toContain('User [');
+    });
+
+    test.each(loadRoutes)('%s keeps the message of other errors', async (route, prefix, log) => {
+      const { ctx, mockWlmCall, mockDsCallAPI } = makeCtx();
+      const res = makeRes();
+      const error = Object.assign(new Error('No living connections'), { statusCode: 503 });
+      mockWlmCall.mockRejectedValue(error);
+      mockDsCallAPI.mockRejectedValue(error);
+
+      await REG[route](ctx, { query: { dataSourceId: 'ds-1' } }, res);
+
+      const message = `${prefix}: No living connections`;
+      expect(res.customError).toHaveBeenCalledWith({ statusCode: 503, body: { message } });
+      expect(ctx.wlm_plugin.logger.error.mock.calls).toEqual(log ? [[message]] : []);
     });
 
     //
