@@ -336,38 +336,48 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
     async (context, request, response) => {
       try {
         const query = request.query;
-        const params = {
-          body: {
-            persistent: {
-              [`search.insights.top_queries.${query.metric}.enabled`]: query.enabled,
-              [`search.insights.top_queries.${query.metric}.top_n_size`]: query.top_n_size,
-              [`search.insights.top_queries.${query.metric}.window_size`]: query.window_size,
-            },
-          },
-        };
-        if (query.group_by !== '') {
-          params.body.persistent['search.insights.top_queries.grouping.group_by'] = query.group_by;
+        // Write only the settings the request carries. A cluster rejects the whole update when
+        // one key is unknown to it, so a setting the user did not change must not be sent.
+        // Older clusters, for example, do not have the remote exporter settings.
+        const persistent: Record<string, string | boolean | null> = {};
+        if (query.metric) {
+          const metricPrefix = `search.insights.top_queries.${query.metric}`;
+          if (query.enabled !== undefined) {
+            persistent[`${metricPrefix}.enabled`] = query.enabled;
+          }
+          if (query.top_n_size) {
+            persistent[`${metricPrefix}.top_n_size`] = query.top_n_size;
+          }
+          if (query.window_size) {
+            persistent[`${metricPrefix}.window_size`] = query.window_size;
+          }
         }
-        if (query.delete_after_days !== '') {
-          params.body.persistent['search.insights.top_queries.exporter.delete_after_days'] =
+        if (query.group_by) {
+          persistent['search.insights.top_queries.grouping.group_by'] = query.group_by;
+        }
+        if (query.delete_after_days) {
+          persistent['search.insights.top_queries.exporter.delete_after_days'] =
             query.delete_after_days;
         }
-        if (query.exporterType !== '') {
-          params.body.persistent['search.insights.top_queries.exporter.type'] =
+        if (query.exporterType) {
+          persistent['search.insights.top_queries.exporter.type'] =
             query.exporterType === EXPORTER_TYPE.localIndex
               ? query.exporterType
               : EXPORTER_TYPE.none;
         }
-        params.body.persistent['search.insights.top_queries.exporter.remote.enabled'] =
-          query.remote_enabled;
-        if (query.remote_repository !== '') {
-          params.body.persistent['search.insights.top_queries.exporter.remote.repository'] =
+        if (query.remote_enabled !== undefined) {
+          persistent['search.insights.top_queries.exporter.remote.enabled'] = query.remote_enabled;
+        }
+        if (query.remote_repository) {
+          persistent['search.insights.top_queries.exporter.remote.repository'] =
             query.remote_repository;
         }
-        if (query.remote_path !== '') {
-          params.body.persistent['search.insights.top_queries.exporter.remote.path'] =
-            query.remote_path;
+        if (query.remote_path !== undefined) {
+          // A cleared path resets to the default path, which the field shows as its placeholder.
+          persistent['search.insights.top_queries.exporter.remote.path'] =
+            query.remote_path || null;
         }
+        const params = { body: { persistent } };
         if (!dataSourceEnabled || !request.query?.dataSourceId) {
           const client =
             context.queryInsights_plugin.queryInsightsClient.asScoped(request).callAsCurrentUser;

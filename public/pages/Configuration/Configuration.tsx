@@ -86,6 +86,7 @@ const Configuration = ({
   groupBySettings,
   dataRetentionSettings,
   remoteExporterSettings,
+  remoteExporterSupported = true,
   configInfo,
   onDataSourceChange,
   configurationLoadState,
@@ -100,6 +101,7 @@ const Configuration = ({
   groupBySettings: GroupBySettings;
   dataRetentionSettings: DataRetentionSettings;
   remoteExporterSettings: RemoteExporterSettings;
+  remoteExporterSupported?: boolean;
   configInfo: ConfigInfo;
   onDataSourceChange: () => Promise<void> | void;
   configurationLoadState: ConfigurationLoadState;
@@ -222,14 +224,20 @@ const Configuration = ({
   }, [core.http, dataSourceId]);
 
   useEffect(() => {
-    if (configurationLoadState !== 'ready') {
+    if (configurationLoadState !== 'ready' || !remoteExporterSupported) {
       return;
     }
     fetchRepositories();
     if (remoteExporterSettings.enabled) {
       checkS3Plugin();
     }
-  }, [fetchRepositories, checkS3Plugin, remoteExporterSettings.enabled, configurationLoadState]);
+  }, [
+    fetchRepositories,
+    checkS3Plugin,
+    remoteExporterSettings.enabled,
+    configurationLoadState,
+    remoteExporterSupported,
+  ]);
 
   const [metricSettingsMap, setMetricSettingsMap] = useState({
     latency: latencySettings,
@@ -882,202 +890,205 @@ const Configuration = ({
           </EuiPanel>
         </EuiFlexItem>
       </EuiFlexGroup>
-      <EuiFlexGroup>
-        <EuiFlexItem grow={6}>
-          <EuiPanel paddingSize="m">
-            <EuiForm>
-              <EuiFlexItem>
-                <EuiTitle size="s">
-                  <h2>Remote repository exporter settings</h2>
-                </EuiTitle>
-                <EuiSpacer size="xs" />
-                <EuiText size="xs" color="subdued">
-                  Export top N query insights data to a remote S3 repository for cheaper, long-term
-                  storage. Unlike the local index exporter, Query Insights does not read from remote
-                  repository data. Data retention is managed by the bucket configuration, not
-                  OpenSearch.
-                </EuiText>
-              </EuiFlexItem>
-              <EuiFlexItem>
-                <EuiFlexGrid columns={2} gutterSize="s" style={{ padding: '15px 0px' }}>
-                  <EuiFlexItem>
-                    <EuiDescriptionList
-                      compressed={true}
-                      listItems={[
-                        {
-                          title: <h3>Enabled</h3>,
-                          description: 'Enable or disable the remote repository exporter.',
-                        },
-                      ]}
-                    />
-                  </EuiFlexItem>
-                  <EuiFlexItem>
-                    <EuiFormRow style={formRowPadding}>
-                      <EuiFlexItem>
-                        <EuiSpacer size="s" />
-                        <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
-                          <EuiFlexItem grow={false}>
-                            <EuiSwitch
-                              label=""
-                              checked={remoteEnabled}
-                              onChange={onRemoteEnabledChange}
-                              data-test-subj="remote-exporter-toggle"
-                              disabled={isSaving}
-                            />
-                          </EuiFlexItem>
-                          {isCheckingPlugin && (
-                            <EuiFlexItem grow={false}>
-                              <EuiLoadingSpinner size="m" />
-                            </EuiFlexItem>
-                          )}
-                        </EuiFlexGroup>
-                      </EuiFlexItem>
-                    </EuiFormRow>
-                  </EuiFlexItem>
-                </EuiFlexGrid>
-              </EuiFlexItem>
-              {remoteEnabled && isS3PluginInstalled === false && (
+      {/* Clusters without the remote repository exporter have none of its settings. */}
+      {remoteExporterSupported && (
+        <EuiFlexGroup>
+          <EuiFlexItem grow={6}>
+            <EuiPanel paddingSize="m">
+              <EuiForm>
                 <EuiFlexItem>
-                  <EuiCallOut
-                    title="The repository-s3 plugin is not installed"
-                    color="danger"
-                    iconType="alert"
-                    size="s"
-                  >
-                    <EuiText size="xs">
-                      <p>
-                        The remote exporter requires the{' '}
-                        <EuiLink
-                          href="https://opensearch.org/docs/latest/tuning-your-cluster/availability-and-recovery/snapshots/snapshot-restore/#amazon-s3"
-                          target="_blank"
-                          external
-                        >
-                          repository-s3 plugin
-                        </EuiLink>
-                        . Follow the setup guide to install the plugin, configure AWS credentials,
-                        and restart the cluster.
-                      </p>
-                    </EuiText>
-                  </EuiCallOut>
+                  <EuiTitle size="s">
+                    <h2>Remote repository exporter settings</h2>
+                  </EuiTitle>
+                  <EuiSpacer size="xs" />
+                  <EuiText size="xs" color="subdued">
+                    Export top N query insights data to a remote S3 repository for cheaper,
+                    long-term storage. Unlike the local index exporter, Query Insights does not read
+                    from remote repository data. Data retention is managed by the bucket
+                    configuration, not OpenSearch.
+                  </EuiText>
                 </EuiFlexItem>
-              )}
-              {remoteEnabled && isS3PluginInstalled === true && (
                 <EuiFlexItem>
-                  <EuiFlexGrid columns={2} gutterSize="s" style={{ padding: '0px 0px 15px' }}>
+                  <EuiFlexGrid columns={2} gutterSize="s" style={{ padding: '15px 0px' }}>
                     <EuiFlexItem>
                       <EuiDescriptionList
                         compressed={true}
                         listItems={[
                           {
-                            title: <h3>Repository</h3>,
-                            description:
-                              'The name of the registered snapshot repository to use for exporting data.',
+                            title: <h3>Enabled</h3>,
+                            description: 'Enable or disable the remote repository exporter.',
                           },
                         ]}
                       />
                     </EuiFlexItem>
                     <EuiFlexItem>
-                      <EuiFormRow
-                        label="exporter.remote.repository"
-                        helpText={
-                          REMOTE_REPOSITORY_REGISTRATION_CONFIG.enabled
-                            ? 'Select an existing repository or register a new one.'
-                            : 'Select an existing repository.'
-                        }
-                        style={formRowPadding}
-                        isInvalid={remoteEnabled && remoteRepository.trim() === ''}
-                        error={
-                          remoteEnabled && remoteRepository.trim() === ''
-                            ? 'Repository name is required when remote export is enabled.'
-                            : undefined
-                        }
-                      >
-                        <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
-                          <EuiFlexItem>
-                            <EuiComboBox
-                              placeholder={
-                                repoOptions.length === 0
-                                  ? 'No S3 repositories registered'
-                                  : 'Select a registered S3 repository'
-                              }
-                              singleSelection={{ asPlainText: true }}
-                              options={repoOptions}
-                              isLoading={isCheckingPlugin}
-                              isDisabled={isSaving}
-                              selectedOptions={
-                                remoteRepository ? [{ label: remoteRepository }] : []
-                              }
-                              onChange={(selected) => {
-                                setRemoteRepository(selected.length > 0 ? selected[0].label : '');
-                              }}
-                              data-test-subj="remote-exporter-repository"
-                            />
-                          </EuiFlexItem>
-                          {REMOTE_REPOSITORY_REGISTRATION_CONFIG.enabled && (
+                      <EuiFormRow style={formRowPadding}>
+                        <EuiFlexItem>
+                          <EuiSpacer size="s" />
+                          <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
                             <EuiFlexItem grow={false}>
-                              <EuiButton
-                                size="s"
-                                onClick={() => setIsRepoFlyoutOpen(true)}
-                                data-test-subj="register-repo-button"
-                                isDisabled={isSaving}
-                              >
-                                Register new
-                              </EuiButton>
+                              <EuiSwitch
+                                label=""
+                                checked={remoteEnabled}
+                                onChange={onRemoteEnabledChange}
+                                data-test-subj="remote-exporter-toggle"
+                                disabled={isSaving}
+                              />
                             </EuiFlexItem>
-                          )}
-                        </EuiFlexGroup>
-                      </EuiFormRow>
-                    </EuiFlexItem>
-                    <EuiFlexItem>
-                      <EuiDescriptionList
-                        compressed={true}
-                        listItems={[
-                          {
-                            title: <h3>Path</h3>,
-                            description:
-                              'The base path within the repository for organizing exported files.',
-                          },
-                        ]}
-                      />
-                    </EuiFlexItem>
-                    <EuiFlexItem>
-                      <EuiFormRow label="exporter.remote.path" style={formRowPadding}>
-                        <EuiFieldText
-                          placeholder="query-insights"
-                          value={remotePath}
-                          onChange={onRemotePathChange}
-                          data-test-subj="remote-exporter-path"
-                          disabled={isSaving}
-                        />
+                            {isCheckingPlugin && (
+                              <EuiFlexItem grow={false}>
+                                <EuiLoadingSpinner size="m" />
+                              </EuiFlexItem>
+                            )}
+                          </EuiFlexGroup>
+                        </EuiFlexItem>
                       </EuiFormRow>
                     </EuiFlexItem>
                   </EuiFlexGrid>
                 </EuiFlexItem>
-              )}
-            </EuiForm>
-          </EuiPanel>
-        </EuiFlexItem>
-        <EuiFlexItem grow={2}>
-          <EuiPanel paddingSize="m" grow={false}>
-            <EuiFlexItem>
-              <EuiTitle size="s">
-                <h2>Statuses for remote exporter</h2>
-              </EuiTitle>
-            </EuiFlexItem>
-            <EuiFlexItem>
-              <EuiFlexGroup>
-                <EuiFlexItem>
-                  <EuiText size="s">Remote Exporter</EuiText>
-                </EuiFlexItem>
-                <EuiFlexItem>
-                  <EuiSpacer size="xs" />
-                  {remoteExporterSettings.enabled ? enabledSymb : disabledSymb}
-                </EuiFlexItem>
-              </EuiFlexGroup>
-            </EuiFlexItem>
-          </EuiPanel>
-        </EuiFlexItem>
-      </EuiFlexGroup>
+                {remoteEnabled && isS3PluginInstalled === false && (
+                  <EuiFlexItem>
+                    <EuiCallOut
+                      title="The repository-s3 plugin is not installed"
+                      color="danger"
+                      iconType="alert"
+                      size="s"
+                    >
+                      <EuiText size="xs">
+                        <p>
+                          The remote exporter requires the{' '}
+                          <EuiLink
+                            href="https://opensearch.org/docs/latest/tuning-your-cluster/availability-and-recovery/snapshots/snapshot-restore/#amazon-s3"
+                            target="_blank"
+                            external
+                          >
+                            repository-s3 plugin
+                          </EuiLink>
+                          . Follow the setup guide to install the plugin, configure AWS credentials,
+                          and restart the cluster.
+                        </p>
+                      </EuiText>
+                    </EuiCallOut>
+                  </EuiFlexItem>
+                )}
+                {remoteEnabled && isS3PluginInstalled === true && (
+                  <EuiFlexItem>
+                    <EuiFlexGrid columns={2} gutterSize="s" style={{ padding: '0px 0px 15px' }}>
+                      <EuiFlexItem>
+                        <EuiDescriptionList
+                          compressed={true}
+                          listItems={[
+                            {
+                              title: <h3>Repository</h3>,
+                              description:
+                                'The name of the registered snapshot repository to use for exporting data.',
+                            },
+                          ]}
+                        />
+                      </EuiFlexItem>
+                      <EuiFlexItem>
+                        <EuiFormRow
+                          label="exporter.remote.repository"
+                          helpText={
+                            REMOTE_REPOSITORY_REGISTRATION_CONFIG.enabled
+                              ? 'Select an existing repository or register a new one.'
+                              : 'Select an existing repository.'
+                          }
+                          style={formRowPadding}
+                          isInvalid={remoteEnabled && remoteRepository.trim() === ''}
+                          error={
+                            remoteEnabled && remoteRepository.trim() === ''
+                              ? 'Repository name is required when remote export is enabled.'
+                              : undefined
+                          }
+                        >
+                          <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
+                            <EuiFlexItem>
+                              <EuiComboBox
+                                placeholder={
+                                  repoOptions.length === 0
+                                    ? 'No S3 repositories registered'
+                                    : 'Select a registered S3 repository'
+                                }
+                                singleSelection={{ asPlainText: true }}
+                                options={repoOptions}
+                                isLoading={isCheckingPlugin}
+                                isDisabled={isSaving}
+                                selectedOptions={
+                                  remoteRepository ? [{ label: remoteRepository }] : []
+                                }
+                                onChange={(selected) => {
+                                  setRemoteRepository(selected.length > 0 ? selected[0].label : '');
+                                }}
+                                data-test-subj="remote-exporter-repository"
+                              />
+                            </EuiFlexItem>
+                            {REMOTE_REPOSITORY_REGISTRATION_CONFIG.enabled && (
+                              <EuiFlexItem grow={false}>
+                                <EuiButton
+                                  size="s"
+                                  onClick={() => setIsRepoFlyoutOpen(true)}
+                                  data-test-subj="register-repo-button"
+                                  isDisabled={isSaving}
+                                >
+                                  Register new
+                                </EuiButton>
+                              </EuiFlexItem>
+                            )}
+                          </EuiFlexGroup>
+                        </EuiFormRow>
+                      </EuiFlexItem>
+                      <EuiFlexItem>
+                        <EuiDescriptionList
+                          compressed={true}
+                          listItems={[
+                            {
+                              title: <h3>Path</h3>,
+                              description:
+                                'The base path within the repository for organizing exported files.',
+                            },
+                          ]}
+                        />
+                      </EuiFlexItem>
+                      <EuiFlexItem>
+                        <EuiFormRow label="exporter.remote.path" style={formRowPadding}>
+                          <EuiFieldText
+                            placeholder="query-insights"
+                            value={remotePath}
+                            onChange={onRemotePathChange}
+                            data-test-subj="remote-exporter-path"
+                            disabled={isSaving}
+                          />
+                        </EuiFormRow>
+                      </EuiFlexItem>
+                    </EuiFlexGrid>
+                  </EuiFlexItem>
+                )}
+              </EuiForm>
+            </EuiPanel>
+          </EuiFlexItem>
+          <EuiFlexItem grow={2}>
+            <EuiPanel paddingSize="m" grow={false}>
+              <EuiFlexItem>
+                <EuiTitle size="s">
+                  <h2>Statuses for remote exporter</h2>
+                </EuiTitle>
+              </EuiFlexItem>
+              <EuiFlexItem>
+                <EuiFlexGroup>
+                  <EuiFlexItem>
+                    <EuiText size="s">Remote Exporter</EuiText>
+                  </EuiFlexItem>
+                  <EuiFlexItem>
+                    <EuiSpacer size="xs" />
+                    {remoteExporterSettings.enabled ? enabledSymb : disabledSymb}
+                  </EuiFlexItem>
+                </EuiFlexGroup>
+              </EuiFlexItem>
+            </EuiPanel>
+          </EuiFlexItem>
+        </EuiFlexGroup>
+      )}
       {isChanged && isValid ? (
         <EuiBottomBar>
           <EuiFlexGroup gutterSize="s" justifyContent="flexEnd">

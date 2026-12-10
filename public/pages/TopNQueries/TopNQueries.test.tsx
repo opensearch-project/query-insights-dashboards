@@ -29,11 +29,18 @@ interface MockConfigurationProps {
   configInfo: (...args: any[]) => Promise<any>;
   onDataSourceChange: () => Promise<void> | void;
   latencySettings: {
+    isEnabled: boolean;
     currTopN: string;
+    currWindowSize: string;
+    currTimeUnit: string;
   };
   cpuSettings: {
     isEnabled: boolean;
   };
+  groupBySettings: { groupBy: string };
+  dataRetentionSettings: { deleteAfterDays: string; exporterType: string };
+  remoteExporterSettings: { enabled: boolean; repository: string; path: string };
+  remoteExporterSupported: boolean;
 }
 
 let mockConfigurationProps: MockConfigurationProps | undefined;
@@ -465,6 +472,170 @@ describe('TopNQueries Component', () => {
       await save;
     });
     expect(mockConfigurationProps?.latencySettings.currTopN).toBe('7');
+  });
+
+  // Saves latency like Configuration does, passing the saved value of every setting not in changes.
+  const saveLatency = async (
+    changes: Partial<{
+      enabled: boolean;
+      topN: string;
+      windowSize: string;
+      timeUnit: string;
+      exporterType: string;
+      groupBy: string;
+      deleteAfterDays: string;
+      remoteEnabled: boolean;
+      remoteRepository: string;
+      remotePath: string;
+    }>
+  ) => {
+    const props = mockConfigurationProps!;
+    await act(async () => {
+      await props.configInfo(
+        false,
+        changes.enabled ?? props.latencySettings.isEnabled,
+        'latency',
+        changes.topN ?? props.latencySettings.currTopN,
+        changes.windowSize ?? props.latencySettings.currWindowSize,
+        changes.timeUnit ?? props.latencySettings.currTimeUnit,
+        changes.exporterType ?? props.dataRetentionSettings.exporterType,
+        changes.groupBy ?? props.groupBySettings.groupBy,
+        changes.deleteAfterDays ?? props.dataRetentionSettings.deleteAfterDays,
+        changes.remoteEnabled ?? props.remoteExporterSettings.enabled,
+        changes.remoteRepository ?? props.remoteExporterSettings.repository,
+        changes.remotePath ?? props.remoteExporterSettings.path
+      );
+    });
+  };
+
+  it.each([
+    ['enabled', { enabled: false }, { enabled: false }],
+    ['the Top N size', { topN: '11' }, { top_n_size: '11' }],
+    ['the window size', { windowSize: '2' }, { window_size: '2h' }],
+    ['the window unit', { timeUnit: 'MINUTES' }, { window_size: '1m' }],
+    ['the group by', { groupBy: 'similarity' }, { group_by: 'similarity' }],
+    ['the exporter type', { exporterType: 'none' }, { exporterType: 'none' }],
+    ['the delete after days', { deleteAfterDays: '30' }, { delete_after_days: '30' }],
+    ['remote enabled', { remoteEnabled: true }, { remote_enabled: true }],
+    ['the remote repository', { remoteRepository: 'repo1' }, { remote_repository: 'repo1' }],
+    ['the remote path', { remotePath: 'custom' }, { remote_path: 'custom' }],
+    ['a cleared remote path', { remotePath: '' }, { remote_path: '' }],
+  ])('sends only %s when only it changed', async (_setting, changes, sent) => {
+    (mockCore.http.put as jest.Mock).mockResolvedValue({ ok: true });
+    mockSettingsReads(() => latencyOnlySettings());
+    selectDataSource('source-a');
+    await renderConfiguration();
+
+    await saveLatency(changes);
+
+    expect(mockCore.http.put).toHaveBeenCalledWith('/api/update_settings', {
+      query: { metric: 'latency', dataSourceId: 'source-a', ...sent },
+    });
+  });
+
+  it('shows and keeps the saved size and window of a disabled metric when it is turned on', async () => {
+    (mockCore.http.put as jest.Mock).mockResolvedValue({ ok: true });
+    mockSettingsReads(() =>
+      topQueriesSettings({
+        latency: { enabled: 'false', top_n_size: '50', window_size: '10m' },
+        cpu: { enabled: 'false' },
+        memory: { enabled: 'false' },
+      })
+    );
+    await renderConfiguration();
+    const savedLatency = { currTopN: '50', currWindowSize: '10', currTimeUnit: 'MINUTES' };
+    expect(mockConfigurationProps?.latencySettings).toEqual({ isEnabled: false, ...savedLatency });
+
+    await saveLatency({ enabled: true });
+
+    // The cluster keeps the saved size and window, so turning the metric on sends only enabled.
+    expect(mockCore.http.put).toHaveBeenCalledWith('/api/update_settings', {
+      query: { metric: 'latency', dataSourceId: undefined, enabled: true },
+    });
+    expect(mockConfigurationProps?.latencySettings).toEqual({ isEnabled: true, ...savedLatency });
+  });
+
+  it('shows the defaults, not the previous data source values, for a disabled metric without them', async () => {
+    mockSettingsReads((dataSourceId) =>
+      topQueriesSettings({
+        latency:
+          dataSourceId === 'source-b'
+            ? { enabled: 'false' }
+            : { enabled: 'true', top_n_size: '25', window_size: '30m' },
+        cpu: { enabled: 'false' },
+        memory: { enabled: 'false' },
+      })
+    );
+    selectDataSource('source-a');
+    await renderConfiguration();
+
+    await switchConfigurationDataSource('source-b');
+
+    await waitFor(() =>
+      expect(mockConfigurationProps?.latencySettings).toEqual({
+        isEnabled: false,
+        currTopN: '10',
+        currWindowSize: '5',
+        currTimeUnit: 'MINUTES',
+      })
+    );
+  });
+
+  const withTopQueries = (topQueries: object) => ({
+    search: { insights: { top_queries: topQueries } },
+  });
+  const remoteExporter = {
+    exporter: { remote: { enabled: 'true', repository: 'repo1', path: 'custom' } },
+  };
+  const noRemoteExporter = { exporter: { type: 'none' } };
+  const latencyOnlyTopQueries =
+    latencyOnlySettings().response.persistent.search.insights.top_queries;
+
+  it.each([
+    ['lists no remote exporter settings', { defaults: withTopQueries(noRemoteExporter) }, false],
+    [
+      'lists the remote exporter settings in its defaults',
+      { defaults: withTopQueries(remoteExporter) },
+      true,
+    ],
+    [
+      'has the remote exporter settings set in persistent',
+      {
+        persistent: withTopQueries({ ...latencyOnlyTopQueries, ...remoteExporter }),
+        defaults: withTopQueries(noRemoteExporter),
+      },
+      true,
+    ],
+    [
+      'has the remote exporter settings set in transient',
+      { transient: withTopQueries(remoteExporter), defaults: withTopQueries(noRemoteExporter) },
+      true,
+    ],
+    ['sends no defaults', {}, true],
+  ])(
+    'tells Configuration whether the cluster has the remote exporter when it %s',
+    async (_case, settings, supported) => {
+      mockSettingsReads(() => ({ response: { ...latencyOnlySettings().response, ...settings } }));
+      await renderConfiguration();
+
+      expect(mockConfigurationProps?.remoteExporterSupported).toBe(supported);
+    }
+  );
+
+  it('shows the remote exporter again after switching from a cluster without it', async () => {
+    mockSettingsReads((dataSourceId) => ({
+      response: {
+        ...latencyOnlySettings().response,
+        defaults: withTopQueries(dataSourceId === 'source-b' ? remoteExporter : noRemoteExporter),
+      },
+    }));
+    selectDataSource('source-a');
+    await renderConfiguration();
+    expect(mockConfigurationProps?.remoteExporterSupported).toBe(false);
+
+    await switchConfigurationDataSource('source-b');
+
+    await waitFor(() => expect(mockConfigurationProps?.remoteExporterSupported).toBe(true));
   });
 
   it.each([

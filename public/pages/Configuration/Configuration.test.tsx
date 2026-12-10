@@ -115,6 +115,7 @@ interface RenderConfigurationOptions {
   dataSource?: typeof mockDataSourceContext.dataSource;
   latencySettings?: typeof defaultLatencySettings;
   remoteSettings?: typeof remoteExporterSettings;
+  remoteExporterSupported?: boolean;
 }
 
 const getConfigurationView = ({
@@ -123,6 +124,7 @@ const getConfigurationView = ({
   dataSource = mockDataSourceContext.dataSource,
   latencySettings = defaultLatencySettings,
   remoteSettings = remoteExporterSettings,
+  remoteExporterSupported,
 }: RenderConfigurationOptions = {}) => (
   <MemoryRouter initialEntries={['/configuration']}>
     <DataSourceContext.Provider value={{ ...mockDataSourceContext, dataSource }}>
@@ -135,6 +137,7 @@ const getConfigurationView = ({
         configurationLoadState={configurationLoadState}
         dataRetentionSettings={dataRetentionSettings}
         remoteExporterSettings={remoteSettings}
+        remoteExporterSupported={remoteExporterSupported}
         core={mockCoreStart}
         onDataSourceChange={mockOnDataSourceChange}
         depsStart={{ navigation: {} }}
@@ -179,6 +182,21 @@ describe('Configuration Component', () => {
   it('renders with default settings', () => {
     const { container } = renderConfiguration();
     expect(container).toMatchSnapshot('should match default settings snapshot');
+  });
+
+  it('hides the remote exporter section and skips its requests on a cluster without it', async () => {
+    renderConfiguration({ remoteExporterSupported: false });
+
+    expect(screen.getByText('Top n queries monitoring configuration settings')).toBeInTheDocument();
+    expect(screen.queryByText('Remote repository exporter settings')).not.toBeInTheDocument();
+    expect(screen.queryByText('Statuses for remote exporter')).not.toBeInTheDocument();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockCoreStart.http.get).not.toHaveBeenCalledWith(
+      '/api/snapshot/repositories',
+      expect.anything()
+    );
   });
 
   // The following tests test the interactions on the frontend with Mocks.

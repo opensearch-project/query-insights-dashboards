@@ -77,7 +77,7 @@ export function getTimeUnitFromAbbreviation(timeUnit: string): string {
 }
 
 export function getTimeAndUnitFromString(time: string | undefined | null): string[] {
-  const defaultWindowSize = [DEFAULT_WINDOW_SIZE, TIME_UNIT_ABBREVIATION.MINUTES];
+  const defaultWindowSize = [DEFAULT_WINDOW_SIZE, DEFAULT_TIME_UNIT];
   if (!time) {
     return defaultWindowSize;
   }

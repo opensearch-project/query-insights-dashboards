@@ -171,16 +171,14 @@ describe('TopNQueries with the MDS data source picker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(mockCore.http.put).toHaveBeenCalledTimes(1));
+    // Only the changed Top N size is sent. The group by, exporter and remote values match source
+    // X's saved settings, so leaving them out also shows that the save compared against them.
     expect(mockCore.http.put).toHaveBeenCalledWith('/api/update_settings', {
-      query: expect.objectContaining({
+      query: {
         dataSourceId: sourceX.id,
         metric: 'latency',
         top_n_size: '7',
-        group_by: 'similarity',
-        exporterType: 'local_index',
-        delete_after_days: '30',
-        remote_repository: 'source-x-repo',
-      }),
+      },
     });
   });
 

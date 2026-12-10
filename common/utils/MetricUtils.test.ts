@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { calculateMemory, parseBytes } from './MetricUtils';
+import { calculateMemory, getTimeAndUnitFromString, parseBytes } from './MetricUtils';
 
 describe('calculateMemory', () => {
   it('shows bytes in binary units', () => {
@@ -55,5 +55,17 @@ describe('parseBytes', () => {
     expect(parseBytes('40 bytes')).toBeNaN();
     expect(parseBytes('40XB')).toBeNaN();
     expect(parseBytes('40GB extra')).toBeNaN();
+  });
+});
+
+describe('getTimeAndUnitFromString', () => {
+  it('reads the window size and its unit', () => {
+    expect(getTimeAndUnitFromString('10m')).toEqual(['10', 'MINUTES']);
+    expect(getTimeAndUnitFromString('2h')).toEqual(['2', 'HOURS']);
+  });
+
+  it('gives the default window in the same unit form when none is set', () => {
+    expect(getTimeAndUnitFromString(undefined)).toEqual(['5', 'MINUTES']);
+    expect(getTimeAndUnitFromString('bad')).toEqual(['5', 'MINUTES']);
   });
 });
