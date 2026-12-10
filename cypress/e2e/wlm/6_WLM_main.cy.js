@@ -7,6 +7,9 @@ import { WLM_AUTH } from '../../support/constants';
 
 describe('WLM Main Page', () => {
   beforeEach(() => {
+    // The page shows the Top N Queries and Live Queries columns only if this request finds
+    // Query Insights.
+    cy.intercept('GET', '**/api/live_queries**').as('liveQueries');
     cy.visit('/app/workload-management#/workloadManagement', {
       auth: WLM_AUTH,
     });
@@ -72,9 +75,22 @@ describe('WLM Main Page', () => {
   });
 
   it('should have Live Queries View link when available', () => {
-    cy.get('.euiTableHeaderCell').then(($headers) => {
-      if ($headers.text().includes('Live Queries')) {
-        cy.get('.euiTableRowCell').contains('View').should('be.visible');
+    // Wait for the Query Insights check. The headers render before it finishes, so reading
+    // them right away misses the Live Queries column.
+    cy.wait('@liveQueries').then(({ response }) => {
+      if (Array.isArray(Cypress._.get(response, 'body.response.live_queries'))) {
+        cy.contains('.euiTableHeaderCell', 'Live Queries')
+          .invoke('index')
+          .then((column) => {
+            cy.get('tbody .euiTableRow')
+              .first()
+              .find('.euiTableRowCell')
+              .eq(column)
+              .contains('View')
+              .should('be.visible');
+          });
+      } else {
+        cy.contains('.euiTableHeaderCell', 'Live Queries').should('not.exist');
       }
     });
   });

@@ -15,3 +15,12 @@
 .conApp__editorActionButton--success {
   color: $euiColorSuccess;
 }
+
+// Workload groups table (WLMMain). Keep group names whole in the desktop table, which
+// scrolls sideways when names are long. Below 768px the table switches to cards that keep
+// the default wrapping.
+@media only screen and (min-width: 768px) {
+  .qiWlmTable__groupName {
+    word-break: normal;
+  }
+}
