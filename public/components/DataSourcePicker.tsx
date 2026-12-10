@@ -13,6 +13,7 @@ import { AppMountParameters, CoreStart } from '../../../../src/core/public';
 import { QueryInsightsDashboardsPluginStartDependencies } from '../types';
 import {
   getDataSourceEnabledUrl,
+  getDataSourceFromUrl,
   isDataSourceCompatible,
   isWLMDataSourceCompatible,
 } from '../utils/datasource-utils';
@@ -45,8 +46,10 @@ export const DataSourceMenu = React.memo(
       dataSourceFilter = isDataSourceCompatible,
     } = props;
     const { setHeaderActionMenu } = params;
-    const DataSourceMenuComponent =
-      dataSourceManagement?.ui.getDataSourceMenu<DataSourceSelectableConfig>();
+    const DataSourceMenuComponent = React.useMemo(
+      () => dataSourceManagement?.ui.getDataSourceMenu<DataSourceSelectableConfig>(),
+      [dataSourceManagement]
+    );
 
     const dataSourceEnabled = !!depsStart.dataSource?.dataSourceEnabled;
 
@@ -54,12 +57,17 @@ export const DataSourceMenu = React.memo(
       // The selector reports an empty selection when the active data source is filtered out,
       // for example an older cluster on a WLM page. Keep the current selection instead of
       // storing an undefined data source.
-      if (!dataSources?.length) {
-        return;
+      const nextDataSource = dataSources?.[0];
+      if (!nextDataSource) return;
+
+      // Compare with the URL because Query Insights reads and saves use the URL's data source.
+      // The context can already name the reported data source while the URL still names another.
+      const dataSourceChanged = (nextDataSource.id ?? '') !== (getDataSourceFromUrl().id ?? '');
+      window.history.replaceState({}, '', getDataSourceEnabledUrl(nextDataSource).toString());
+      setDataSource(nextDataSource);
+      if (dataSourceChanged) {
+        onSelectedDataSource();
       }
-      window.history.replaceState({}, '', getDataSourceEnabledUrl(dataSources[0]).toString());
-      setDataSource(dataSources[0]);
-      onSelectedDataSource();
     };
 
     return dataSourceEnabled ? (
@@ -84,7 +92,8 @@ export const DataSourceMenu = React.memo(
   },
   (prevProps, newProps) =>
     prevProps.selectedDataSource.id === newProps.selectedDataSource.id &&
-    prevProps.dataSourcePickerReadOnly === newProps.dataSourcePickerReadOnly
+    prevProps.dataSourcePickerReadOnly === newProps.dataSourcePickerReadOnly &&
+    prevProps.onSelectedDataSource === newProps.onSelectedDataSource
 );
 
 // Query Insights pages list every data source the plugin supports

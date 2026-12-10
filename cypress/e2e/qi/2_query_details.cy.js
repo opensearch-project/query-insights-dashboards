@@ -15,6 +15,28 @@ const clearAll = () => {
   cy.disableTopQueries(METRICS.MEMORY);
 };
 
+const interceptEnabledMetricSettings = () => {
+  cy.intercept('GET', '**/api/settings*', {
+    statusCode: 200,
+    body: {
+      ok: true,
+      response: {
+        persistent: {
+          search: {
+            insights: {
+              top_queries: {
+                latency: { enabled: 'true', top_n_size: '10', window_size: '1m' },
+                cpu: { enabled: 'true', top_n_size: '10', window_size: '1m' },
+                memory: { enabled: 'true', top_n_size: '10', window_size: '1m' },
+              },
+            },
+          },
+        },
+      },
+    },
+  }).as('settings');
+};
+
 describe('Top Queries Details Page', () => {
   beforeEach(() => {
     clearAll();
@@ -244,6 +266,10 @@ describe('Top Queries Details Page — User Info Summary', () => {
       statusCode: 200,
       body: { version: '3.8.0' },
     }).as('clusterVersion');
+    // The previous block disables every Top N metric when it finishes. The overview reloads
+    // the queries for the enabled metrics once the settings arrive, so report them as enabled
+    // to keep the stubbed query in the table.
+    interceptEnabledMetricSettings();
     cy.intercept('GET', '**/api/top_queries/**', {
       statusCode: 200,
       body: topQueriesBody,

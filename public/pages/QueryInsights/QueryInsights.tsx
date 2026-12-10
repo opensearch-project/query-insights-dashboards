@@ -86,6 +86,7 @@ import { ColumnVisibilityPopover } from '../../components/ColumnVisibilityPopove
 import { getSecurityPluginStatus, SecurityPluginStatus } from '../../utils/datasource-utils';
 import { QUERY_SOURCE_BADGE_COLORS } from '../../utils/live-query-utils';
 import { isDslQuery } from '../../utils/query-formatter-utils';
+import { QueryInsightsAccessDenied } from '../../components/QueryInsightsAccessDenied';
 
 // --- constants for field names and defaults ---
 const TIMESTAMP_FIELD = 'timestamp';
@@ -147,7 +148,9 @@ const QueryInsights = ({
   depsStart,
   params,
   retrieveQueries,
+  onDataSourceChange,
   dataSourceManagement,
+  accessDenied = false,
 }: {
   queries: SearchQueryRecord[];
   loading: boolean;
@@ -158,8 +161,10 @@ const QueryInsights = ({
   core: CoreStart;
   params: AppMountParameters;
   dataSourceManagement?: DataSourceManagementPluginSetup;
-  retrieveQueries?: any;
+  retrieveQueries: (start: string, end: string) => Promise<void> | void;
+  onDataSourceChange: () => Promise<void> | void;
   depsStart: QueryInsightsDashboardsPluginStartDependencies;
+  accessDenied?: boolean;
 }) => {
   const history = useHistory();
   const location = useLocation();
@@ -310,7 +315,6 @@ const QueryInsights = ({
       console.warn('[QueryInsights] Failed to fetch workload groups', e);
     }
 
-    setWlmIdToNameMap(idToNameMap);
     return idToNameMap;
   }, [core.http, dataSource?.id, wlmAvailable, queryInsightWlmNavigationSupported]);
 
@@ -377,7 +381,15 @@ const QueryInsights = ({
 
   // Fetch workload groups on mount and data source change
   useEffect(() => {
-    fetchWorkloadGroups();
+    let cancelled = false;
+
+    fetchWorkloadGroups().then((idToNameMap) => {
+      if (!cancelled) setWlmIdToNameMap(idToNameMap);
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [fetchWorkloadGroups]);
 
   const commonlyUsedRanges = [
@@ -1055,6 +1067,10 @@ const QueryInsights = ({
     retrieveQueries(start, end);
   };
 
+  const onSelectedDataSource = useCallback(() => {
+    void onDataSourceChange();
+  }, [onDataSourceChange]);
+
   const percentileMetrics = useMemo(() => {
     const latencies: number[] = [];
     const cpus: number[] = [];
@@ -1322,13 +1338,18 @@ const QueryInsights = ({
         setDataSource={setDataSource}
         selectedDataSource={dataSource}
         onManageDataSource={() => {}}
-        onSelectedDataSource={() => {
-          retrieveQueries(currStart, currEnd);
-        }}
+        onSelectedDataSource={onSelectedDataSource}
         dataSourcePickerReadOnly={false}
       />
 
-      {!loading && (
+      {accessDenied && (
+        <>
+          <EuiSpacer size="m" />
+          <QueryInsightsAccessDenied />
+        </>
+      )}
+
+      {!accessDenied && !loading && (
         <>
           <EuiSpacer size="m" />
           <EuiFlexGroup alignItems="flexStart" gutterSize="m">

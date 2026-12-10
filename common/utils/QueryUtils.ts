@@ -6,6 +6,7 @@
 import { SearchQueryRecord, LiveSearchQueryResponse } from '../../types/types';
 import { API_ENDPOINTS } from './apiendpoints';
 import { OPAQUE_ID_LABEL_KEY } from '../constants';
+import { isForbiddenError } from './ErrorUtils';
 
 /**
  * Resolve the X-Opaque-Id value for a query record from its labels. The backend copies the
@@ -54,6 +55,9 @@ export const retrieveQueryById = async (
         endpoint,
         params
       );
+      if (isForbiddenError(response)) {
+        throw Object.assign(new Error('Unable to retrieve query details'), { statusCode: 403 });
+      }
       return {
         response: {
           top_queries: Array.isArray(response?.response?.top_queries)
@@ -62,6 +66,9 @@ export const retrieveQueryById = async (
         },
       };
     } catch (error) {
+      if (isForbiddenError(error)) {
+        throw error;
+      }
       console.error('Error occurred while fetching the data:', error);
       return nullResponse;
     }
@@ -83,6 +90,9 @@ export const retrieveQueryById = async (
     }
     return null;
   } catch (error) {
+    if (isForbiddenError(error)) {
+      throw error;
+    }
     console.error('Error retrieving query details:', error);
     return null;
   }
@@ -116,6 +126,9 @@ export const retrieveLiveQueries = async (
     const options = Object.keys(queryParams).length > 0 ? { query: queryParams } : undefined;
 
     const response: LiveSearchQueryResponse = await http.get(API_ENDPOINTS.LIVE_QUERIES, options);
+    if (isForbiddenError(response)) {
+      throw Object.assign(new Error('Unable to retrieve live queries'), { statusCode: 403 });
+    }
     const liveQueries = response?.response?.live_queries;
 
     if (Array.isArray(liveQueries)) {
@@ -125,6 +138,9 @@ export const retrieveLiveQueries = async (
       return nullResponse;
     }
   } catch (error) {
+    if (isForbiddenError(error)) {
+      throw error;
+    }
     console.error('Error retrieving live queries:', error);
     return errorResponse;
   }

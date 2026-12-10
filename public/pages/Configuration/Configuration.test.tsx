@@ -4,11 +4,12 @@
  */
 
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import Configuration from './Configuration';
 import { DataSourceContext } from '../TopNQueries/TopNQueries';
+import { sharedDataSourceState } from '../../shared-state';
 import { TIME_UNITS_TEXT, EXPORTER_TYPE } from '../../../common/constants';
 import * as constants from '../../../common/constants';
 import {
@@ -19,6 +20,7 @@ import {
 } from './configurationValidation';
 
 const mockConfigInfo = jest.fn();
+const mockOnDataSourceChange = jest.fn();
 const mockCoreStart = {
   chrome: {
     setBreadcrumbs: jest.fn(),
@@ -26,7 +28,9 @@ const mockCoreStart = {
   http: {
     get: jest.fn().mockResolvedValue({ ok: true, response: {} }),
   },
+  notifications: { toasts: { addSuccess: jest.fn(), addDanger: jest.fn() } },
 };
+const { addSuccess, addDanger } = mockCoreStart.notifications.toasts;
 
 const defaultLatencySettings = {
   isEnabled: true,
@@ -74,26 +78,76 @@ const mockDataSourceContext = {
   setDataSource: jest.fn(),
 };
 
-const renderConfiguration = (overrides = {}) =>
-  render(
-    <MemoryRouter>
-      <DataSourceContext.Provider value={mockDataSourceContext}>
-        <Configuration
-          latencySettings={{ ...defaultLatencySettings, ...overrides }}
-          cpuSettings={defaultCpuSettings}
-          memorySettings={defaultMemorySettings}
-          groupBySettings={groupBySettings}
-          configInfo={mockConfigInfo}
-          dataRetentionSettings={dataRetentionSettings}
-          remoteExporterSettings={remoteExporterSettings}
-          core={mockCoreStart}
-          depsStart={{ navigation: {} }}
-          params={{} as any}
-          dataSourceManagement={dataSourceManagementMock}
-        />
-      </DataSourceContext.Provider>
-    </MemoryRouter>
-  );
+const sourceB = { id: 'source-b', label: 'Source B' };
+const forbiddenError = {
+  statusCode: 403,
+  body: { message: '[security_exception] no permissions for cluster settings' },
+};
+const serverError = { statusCode: 500, body: { message: 'Internal server error' } };
+const saveDeniedToast = {
+  title: "You don't have permission to update Query Insights settings.",
+  text: 'Ask your administrator to grant the required cluster settings update permission.',
+};
+const saveFailedToast = (text: string) => ({
+  title: 'Unable to update Query Insights settings.',
+  text,
+});
+
+const createDeferred = <T,>() => {
+  let resolve: (value: T) => void = () => undefined;
+  let reject: (reason?: unknown) => void = () => undefined;
+  const promise = new Promise<T>((promiseResolve, promiseReject) => {
+    resolve = promiseResolve;
+    reject = promiseReject;
+  });
+  return { promise, resolve, reject };
+};
+
+let currentLocationPath = '';
+const LocationDisplay = () => {
+  currentLocationPath = useLocation().pathname;
+  return null;
+};
+
+interface RenderConfigurationOptions {
+  configurationLoadState?: 'loading' | 'ready' | 'accessDenied' | 'error';
+  configInfo?: typeof mockConfigInfo;
+  dataSource?: typeof mockDataSourceContext.dataSource;
+  latencySettings?: typeof defaultLatencySettings;
+  remoteSettings?: typeof remoteExporterSettings;
+}
+
+const getConfigurationView = ({
+  configurationLoadState = 'ready',
+  configInfo = mockConfigInfo,
+  dataSource = mockDataSourceContext.dataSource,
+  latencySettings = defaultLatencySettings,
+  remoteSettings = remoteExporterSettings,
+}: RenderConfigurationOptions = {}) => (
+  <MemoryRouter initialEntries={['/configuration']}>
+    <DataSourceContext.Provider value={{ ...mockDataSourceContext, dataSource }}>
+      <Configuration
+        latencySettings={latencySettings}
+        cpuSettings={defaultCpuSettings}
+        memorySettings={defaultMemorySettings}
+        groupBySettings={groupBySettings}
+        configInfo={configInfo}
+        configurationLoadState={configurationLoadState}
+        dataRetentionSettings={dataRetentionSettings}
+        remoteExporterSettings={remoteSettings}
+        core={mockCoreStart}
+        onDataSourceChange={mockOnDataSourceChange}
+        depsStart={{ navigation: {} }}
+        params={{} as any}
+        dataSourceManagement={dataSourceManagementMock}
+      />
+      <LocationDisplay />
+    </DataSourceContext.Provider>
+  </MemoryRouter>
+);
+
+const renderConfiguration = (options: RenderConfigurationOptions = {}) =>
+  render(getConfigurationView(options));
 
 const getWindowSizeConfigurations = () => screen.getAllByRole('combobox');
 const getTopNSizeConfiguration = () => screen.getAllByRole('spinbutton');
@@ -101,10 +155,25 @@ const getEnableToggle = () => {
   const toggles = screen.getAllByRole('switch');
   return toggles[0]; // First switch is the top-n-metric toggle
 };
+const editAndSave = () => {
+  fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '7' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+};
+// Renders Configuration and starts a save that stays pending until the test settles it.
+const startPendingSave = () => {
+  const save = createDeferred<void>();
+  const configInfo = jest.fn().mockReturnValue(save.promise);
+  const view = renderConfiguration({ configInfo });
+  editAndSave();
+  return { ...view, save, configInfo };
+};
+type PendingSave = ReturnType<typeof startPendingSave>;
 
 describe('Configuration Component', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // Query Insights keeps the shared state on the selected data source.
+    sharedDataSourceState.setDataSource(mockDataSourceContext.dataSource);
   });
 
   it('renders with default settings', () => {
@@ -141,7 +210,7 @@ describe('Configuration Component', () => {
     expect(screen.queryByText('Save')).not.toBeInTheDocument();
   });
 
-  it('calls configInfo and navigates on Save button click', async () => {
+  it('waits for configInfo and stays on Configuration after saving', async () => {
     renderConfiguration();
     fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '7' } });
     fireEvent.click(screen.getByText('Save'));
@@ -161,6 +230,143 @@ describe('Configuration Component', () => {
         'query-insights'
       );
     });
+    expect(addSuccess).toHaveBeenCalledWith('Saved Query Insights settings.');
+    expect(currentLocationPath).toBe('/configuration');
+  });
+
+  it('disables configuration edits while a save is pending', async () => {
+    const { save } = startPendingSave();
+    const topNInput = getTopNSizeConfiguration()[0];
+
+    expect(topNInput).toBeDisabled();
+    expect(getWindowSizeConfigurations()[0]).toBeDisabled();
+    expect(getEnableToggle()).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+
+    await act(async () => save.resolve());
+    expect(topNInput).toBeEnabled();
+    expect(topNInput).toHaveValue(7);
+  });
+
+  it('ignores a save completion from a previously selected data source', async () => {
+    const { save: firstSave, configInfo, rerender } = startPendingSave();
+    const secondSave = createDeferred<void>();
+    configInfo.mockReturnValue(secondSave.promise);
+    rerender(getConfigurationView({ configInfo, dataSource: sourceB }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(configInfo).toHaveBeenCalledTimes(2);
+
+    await act(async () => firstSave.resolve());
+    expect(addSuccess).not.toHaveBeenCalled();
+    expect(addDanger).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+    await act(async () => secondSave.resolve());
+    expect(addSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  const leaveConfiguration = ({ unmount }: PendingSave) => unmount();
+  it.each([
+    {
+      name: 'shows a permission error for a save that fails after leaving Configuration',
+      moveOn: leaveConfiguration,
+      error: forbiddenError,
+      toast: saveDeniedToast,
+    },
+    {
+      name: 'shows the error of a save that fails after leaving Configuration',
+      moveOn: leaveConfiguration,
+      error: new Error('Network error'),
+      toast: saveFailedToast('Network error'),
+    },
+    {
+      name: 'names the data source of a save that fails after leaving Configuration and picking another one',
+      moveOn: (pendingSave: PendingSave) => {
+        leaveConfiguration(pendingSave);
+        // The pickers on the other pages share the selection.
+        sharedDataSourceState.setDataSource(sourceB);
+      },
+      error: serverError,
+      toast: saveFailedToast('Settings for Test were not saved. Internal server error'),
+    },
+    {
+      name: 'names the data source of a save that fails after picking another one',
+      moveOn: ({ rerender, configInfo }: PendingSave) =>
+        rerender(getConfigurationView({ configInfo, dataSource: sourceB })),
+      error: serverError,
+      toast: saveFailedToast('Settings for Test were not saved. Internal server error'),
+    },
+    {
+      name: 'falls back to a retry hint when a save fails with an empty message',
+      moveOn: () => undefined,
+      error: new Error(''),
+      toast: saveFailedToast('Refresh the page and try again.'),
+    },
+  ])('$name', async ({ moveOn, error, toast }) => {
+    const pendingSave = startPendingSave();
+    moveOn(pendingSave);
+
+    await act(async () => pendingSave.save.reject(error));
+    expect(addDanger.mock.calls).toEqual([[toast]]);
+    expect(addSuccess).not.toHaveBeenCalled();
+  });
+
+  it('keeps unsaved values and shows a permission error when saving is forbidden', async () => {
+    renderConfiguration({ configInfo: jest.fn().mockRejectedValue(forbiddenError) });
+    editAndSave();
+
+    await waitFor(() => expect(addDanger).toHaveBeenCalledWith(saveDeniedToast));
+    expect(getTopNSizeConfiguration()[0]).toHaveValue(7);
+  });
+
+  it('preserves an unsaved draft when persisted settings change', () => {
+    const { rerender } = renderConfiguration();
+    fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '9' } });
+
+    rerender(
+      getConfigurationView({ latencySettings: { ...defaultLatencySettings, currTopN: '7' } })
+    );
+
+    expect(getTopNSizeConfiguration()[0]).toHaveValue(9);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(getTopNSizeConfiguration()[0]).toHaveValue(7);
+  });
+
+  it.each([
+    { name: 'while its settings load', loadingFirst: true },
+    { name: 'together with its settings', loadingFirst: false },
+  ])('discards an unsaved draft when another data source is picked $name', ({ loadingFirst }) => {
+    const { rerender } = renderConfiguration();
+    fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '9' } });
+
+    if (loadingFirst) {
+      rerender(getConfigurationView({ dataSource: sourceB, configurationLoadState: 'loading' }));
+    }
+    rerender(
+      getConfigurationView({
+        dataSource: sourceB,
+        latencySettings: { ...defaultLatencySettings, currTopN: '7' },
+      })
+    );
+
+    expect(getTopNSizeConfiguration()[0]).toHaveValue(7);
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+  });
+
+  it('shows an access-denied message instead of editable defaults when settings cannot be read', () => {
+    renderConfiguration({ configurationLoadState: 'accessDenied' });
+
+    expect(
+      screen.getByRole('heading', {
+        level: 2,
+        name: "You don't have permission to view Query Insights settings.",
+      })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('Top n queries monitoring configuration settings')
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(mockCoreStart.http.get).not.toHaveBeenCalled();
   });
 
   it('resets state on Cancel button click', async () => {
@@ -469,9 +675,11 @@ describe('Configuration Component', () => {
               memorySettings={defaultMemorySettings}
               groupBySettings={groupBySettings}
               configInfo={mockConfigInfo}
+              configurationLoadState="ready"
               dataRetentionSettings={dataRetentionSettings}
               remoteExporterSettings={{ enabled: true, repository: 'my-repo', path: 'insights' }}
               core={mockCoreStart}
+              onDataSourceChange={mockOnDataSourceChange}
               depsStart={{ navigation: {} }}
               params={{} as any}
               dataSourceManagement={dataSourceManagementMock}
@@ -482,6 +690,41 @@ describe('Configuration Component', () => {
       await waitFor(() => {
         expect(screen.getByText('Register new')).toBeInTheDocument();
       });
+    });
+
+    it('ignores repository and plugin responses from the previously selected data source', async () => {
+      const requests: Record<string, ReturnType<typeof createDeferred>> = {};
+      mockCoreStart.http.get.mockImplementation((url: string, { query }: any) => {
+        requests[`${query.dataSourceId} ${url}`] = createDeferred();
+        return requests[`${query.dataSourceId} ${url}`].promise;
+      });
+      const respond = (dataSourceId: string, repository: string, plugin: string) =>
+        act(async () => {
+          requests[`${dataSourceId} /api/snapshot/repositories`].resolve({
+            ok: true,
+            response: { [repository]: { type: 's3' } },
+          });
+          requests[`${dataSourceId} /api/cat/plugins`].resolve({
+            ok: true,
+            response: [{ component: plugin }],
+          });
+        });
+      const remoteSettings = { enabled: true, repository: '', path: 'insights' };
+      const { rerender, container } = renderConfiguration({ remoteSettings });
+      rerender(getConfigurationView({ remoteSettings, dataSource: sourceB }));
+
+      await respond(sourceB.id, 'source-b-repository', 'repository-s3');
+      // The previously selected data source answers last.
+      await respond(mockDataSourceContext.dataSource.id, 'stale-repository', 'other-plugin');
+
+      expect(
+        screen.queryByText('The repository-s3 plugin is not installed')
+      ).not.toBeInTheDocument();
+      fireEvent.keyDown(container.querySelector('[data-test-subj="comboBoxSearchInput"]')!, {
+        key: 'ArrowDown',
+      });
+      expect(screen.getByText('source-b-repository')).toBeInTheDocument();
+      expect(screen.queryByText('stale-repository')).not.toBeInTheDocument();
     });
 
     it('should show remote exporter status as Disabled in status panel', () => {
@@ -614,9 +857,11 @@ describe('Configuration Component', () => {
               memorySettings={defaultMemorySettings}
               groupBySettings={groupBySettings}
               configInfo={mockConfigInfo}
+              configurationLoadState="ready"
               dataRetentionSettings={dataRetentionSettings}
               remoteExporterSettings={{ enabled: true, repository: 'my-repo', path: 'insights' }}
               core={mockCoreStart}
+              onDataSourceChange={mockOnDataSourceChange}
               depsStart={{ navigation: {} }}
               params={{} as any}
               dataSourceManagement={dataSourceManagementMock}

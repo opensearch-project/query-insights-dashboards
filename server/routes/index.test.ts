@@ -3,7 +3,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { ApiResponse, errors } from '@opensearch-project/opensearch';
+import { errors as LegacyErrors } from 'elasticsearch';
+import { IRouter, Logger } from '../../../../src/core/server';
+import { createDataSourceError } from '../../../../src/plugins/data_source/server/lib/error';
+import {
+  QUERY_INSIGHTS_ACCESS_DENIED_TITLE,
+  QUERY_INSIGHTS_CANCEL_DENIED_MESSAGE,
+  QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE,
+  QUERY_INSIGHTS_SETTINGS_ACCESS_DENIED_TITLE,
+  QUERY_INSIGHTS_SETTINGS_UPDATE_DENIED_TITLE,
+} from '../../common/constants';
 import { defineRoutes } from './index';
+
+// createDataSourceError needs only these core helpers, and loading all of core needs TextEncoder.
+jest.mock('../../../../src/core/server', () =>
+  jest.requireActual('../../../../src/core/server/saved_objects/service/lib/errors')
+);
 
 type Handler = (context: any, request: any, response: any) => Promise<any>;
 
@@ -156,6 +172,321 @@ describe('GET /api/_plugins/_security/health', () => {
   });
 });
 
+const logger = { error: jest.fn() };
+const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+const dataSourceId = 'data-source-id';
+const user = 'User [name=alice, backend_roles=[analyst], requestedTenant=null]';
+
+const callRoute = async (
+  route: string,
+  context: unknown,
+  dataSourceEnabled: boolean,
+  query: Record<string, unknown> = {}
+) => {
+  const handlers: Record<string, Handler> = {};
+  const register = (method: string) => (config: { path: string }, handler: Handler) => {
+    handlers[`${method} ${config.path}`] = handler;
+  };
+  const router = {
+    get: register('GET'),
+    put: register('PUT'),
+    post: register('POST'),
+    delete: register('DELETE'),
+  };
+  defineRoutes(router as unknown as IRouter, dataSourceEnabled, logger as unknown as Logger);
+  const response = { ok: jest.fn(), customError: jest.fn() };
+  await handlers[route](context, { query }, response);
+  return response;
+};
+
+// `local` also serves the core client. A data source has a legacy and a new client.
+const createContext = (local: jest.Mock, dataSource = jest.fn(), newClient = jest.fn()) => ({
+  core: { opensearch: { client: { asCurrentUser: { info: local } } } },
+  queryInsights_plugin: { queryInsightsClient: { asScoped: () => ({ callAsCurrentUser: local }) } },
+  dataSource: {
+    opensearch: {
+      getClient: async () => ({ transport: { request: newClient } }),
+      legacy: { getClient: jest.fn(() => ({ callAPI: dataSource })) },
+    },
+  },
+});
+
+// Every client rejects with the error, so a test covers whichever one the route calls.
+const rejectWith = (error: unknown) => {
+  const call = jest.fn().mockRejectedValue(error);
+  return createContext(call, call, call);
+};
+
+const createErrorBody = (type: string, reason: string, status: number) => ({
+  error: { root_cause: [{ type, reason }], type, reason },
+  status,
+});
+
+const deniedReason = `no permissions for [cluster:monitor/state] and ${user}`;
+const securityBody = createErrorBody('security_exception', deniedReason, 403);
+
+// What the opensearch-js client rejects with for an error response.
+const createResponseError = (statusCode: number, body: unknown) =>
+  new errors.ResponseError({
+    body: body as ApiResponse['body'],
+    statusCode,
+    headers: {},
+    warnings: null,
+    meta: {} as ApiResponse['meta'],
+  });
+
+const LegacyStatusErrors = LegacyErrors as unknown as Record<
+  number,
+  new (error: unknown, metadata: { statusCode: number; response?: string }) => Error
+>;
+
+// What the legacy client rejects with: a '[type] reason' message, the raw response and its body.
+const createLegacyError = (statusCode: number, body: unknown) =>
+  Object.assign(
+    new LegacyStatusErrors[statusCode]((body as { error?: unknown } | undefined)?.error, {
+      statusCode,
+      response: typeof body === 'string' ? body : JSON.stringify(body),
+    }),
+    { body, status: statusCode }
+  );
+
+// The data source plugin wraps legacy errors and turns a 401 into a 400 (OSD#2591).
+const createLegacyDataSourceError = (statusCode: number, body: unknown) =>
+  createDataSourceError(createLegacyError(statusCode, body));
+
+// Logged errors are serialized with their message and stack, which JSON.stringify skips.
+const expectNoUser = (response: { ok: jest.Mock; customError: jest.Mock }) => {
+  const calls = [response.ok, response.customError, logger.error, consoleError].map(
+    (mock) => mock.mock.calls
+  );
+  const serialized = JSON.stringify(calls, (_key, value) =>
+    value instanceof Error ? { ...value, message: value.message, stack: value.stack } : value
+  );
+  expect(serialized).not.toContain('alice');
+};
+
+describe('Query Insights route permission errors', () => {
+  it.each([
+    ['GET /api/top_queries', QUERY_INSIGHTS_ACCESS_DENIED_TITLE, 'Unable to get top queries'],
+    ['GET /api/live_queries', QUERY_INSIGHTS_ACCESS_DENIED_TITLE, 'Unable to get live queries'],
+    [
+      'GET /api/settings',
+      QUERY_INSIGHTS_SETTINGS_ACCESS_DENIED_TITLE,
+      'Unable to get Query Insights settings',
+    ],
+    [
+      'PUT /api/update_settings',
+      QUERY_INSIGHTS_SETTINGS_UPDATE_DENIED_TITLE,
+      'Unable to update Query Insights settings',
+    ],
+  ])('sanitizes a denial from %s and logs only its actions', async (route, message, operation) => {
+    const local = jest.fn().mockRejectedValue(createLegacyError(403, securityBody));
+    const response = await callRoute(route, createContext(local), false);
+
+    expect(response.customError).toHaveBeenCalledWith({ statusCode: 403, body: { message } });
+    expect(logger.error).toHaveBeenCalledWith(
+      `${operation}: security request failed with status 403 (missing permissions [cluster:monitor/state])`
+    );
+    expectNoUser(response);
+  });
+
+  it('logs only the status when the error names no action', async () => {
+    const error = { statusCode: 403, message: `[security_exception] no permissions and ${user}` };
+    const context = createContext(jest.fn().mockRejectedValue(error));
+    await callRoute('GET /api/live_queries', context, false);
+
+    expect(logger.error).toHaveBeenCalledWith(
+      'Unable to get live queries: security request failed with status 403'
+    );
+  });
+
+  it.each([400, 401])(
+    'preserves an explicit %i security status without exposing details',
+    async (statusCode) => {
+      const error = { statusCode, message: `[security_exception] login failed for ${user}` };
+      const context = createContext(jest.fn().mockRejectedValue(error));
+      const response = await callRoute('GET /api/top_queries', context, false);
+
+      expect(response.customError).toHaveBeenCalledWith({
+        statusCode,
+        body: { message: QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE },
+      });
+      expectNoUser(response);
+    }
+  );
+
+  it.each([
+    ['GET /api/top_queries/latency', QUERY_INSIGHTS_ACCESS_DENIED_TITLE],
+    ['GET /api/live_queries', QUERY_INSIGHTS_ACCESS_DENIED_TITLE],
+    ['GET /api/settings', QUERY_INSIGHTS_SETTINGS_ACCESS_DENIED_TITLE],
+    ['PUT /api/update_settings', QUERY_INSIGHTS_SETTINGS_UPDATE_DENIED_TITLE],
+  ])('sanitizes a resolved data source failure from %s', async (route, message) => {
+    const dataSource = jest.fn().mockResolvedValue({
+      ok: false,
+      response: `Data Source Error: [security_exception] no permissions and ${user}`,
+    });
+    const context = createContext(jest.fn(), dataSource);
+    const response = await callRoute(route, context, true, { dataSourceId });
+
+    expect(response.customError).toHaveBeenCalledWith({ statusCode: 403, body: { message } });
+    expectNoUser(response);
+  });
+});
+
+describe('data source top queries errors', () => {
+  const metricQuery = { from: '2026-01-01T00:00:00.000Z', to: '2026-01-02T00:00:00.000Z' };
+  const idQuery = { ...metricQuery, id: 'query-id', verbose: true };
+  const topQueriesRoutes: Array<[string, Record<string, unknown>]> = [
+    ['GET /api/top_queries', {}],
+    ['GET /api/top_queries/latency', metricQuery],
+    ['GET /api/top_queries/cpu', metricQuery],
+    ['GET /api/top_queries/memory', idQuery],
+  ];
+  // Both data source clients reject as the real ones would for the same remote response.
+  const rejectRemotely = (statusCode: number, body: unknown) =>
+    createContext(
+      jest.fn(),
+      jest.fn().mockRejectedValue(createLegacyDataSourceError(statusCode, body)),
+      jest.fn().mockRejectedValue(createResponseError(statusCode, body))
+    );
+
+  it.each([
+    ['queryInsights.getTopNQueries', 'GET /api/top_queries', {}],
+    ['queryInsights.getTopNQueriesLatency', 'GET /api/top_queries/latency', metricQuery],
+    ['queryInsights.getTopNQueriesLatencyForId', 'GET /api/top_queries/latency', idQuery],
+    ['queryInsights.getTopNQueriesCpu', 'GET /api/top_queries/cpu', metricQuery],
+    ['queryInsights.getTopNQueriesMemoryForId', 'GET /api/top_queries/memory', idQuery],
+  ])('calls %s on the data source legacy client for %s', async (endpoint, route, query) => {
+    const dataSource = jest.fn().mockResolvedValue({ top_queries: [] });
+    const context = createContext(jest.fn(), dataSource);
+    const response = await callRoute(route, context, true, { ...query, dataSourceId });
+
+    expect(context.dataSource.opensearch.legacy.getClient).toHaveBeenCalledWith(dataSourceId);
+    expect(dataSource).toHaveBeenCalledWith(endpoint, query);
+    expect(response.ok).toHaveBeenCalledWith({ body: { ok: true, response: { top_queries: [] } } });
+  });
+
+  it.each(topQueriesRoutes)('maps a remote 401 from %s to a 400', async (route, query) => {
+    const context = rejectRemotely(401, 'Unauthorized');
+    const response = await callRoute(route, context, true, { ...query, dataSourceId });
+
+    expect(response.customError).toHaveBeenCalledWith({
+      statusCode: 400,
+      body: { message: 'Data Source Error: Authentication Exception' },
+    });
+  });
+
+  it('maps a remote 401 security exception to a sanitized 400', async () => {
+    const body = createErrorBody('security_exception', 'Authentication finally failed', 401);
+    const context = rejectRemotely(401, body);
+    const response = await callRoute('GET /api/top_queries', context, true, { dataSourceId });
+
+    expect(response.customError).toHaveBeenCalledWith({
+      statusCode: 400,
+      body: { message: QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE },
+    });
+  });
+
+  it.each(topQueriesRoutes)(
+    'keeps a remote 403 security exception from %s as a sanitized 403',
+    async (route, query) => {
+      const context = rejectRemotely(403, securityBody);
+      const response = await callRoute(route, context, true, { ...query, dataSourceId });
+
+      expect(response.customError).toHaveBeenCalledWith({
+        statusCode: 403,
+        body: { message: QUERY_INSIGHTS_ACCESS_DENIED_TITLE },
+      });
+      expectNoUser(response);
+    }
+  );
+
+  it.each(topQueriesRoutes)('keeps a local-cluster 401 from %s as a 401', async (route, query) => {
+    const local = jest.fn().mockRejectedValue(createLegacyError(401, 'Unauthorized'));
+    const response = await callRoute(route, createContext(local), true, query);
+
+    expect(response.customError).toHaveBeenCalledWith({
+      statusCode: 401,
+      body: { message: 'Authentication Exception' },
+    });
+  });
+});
+
+describe('settings update cluster blocks', () => {
+  const route = 'PUT /api/update_settings';
+  const blockReason = 'blocked by: [FORBIDDEN/6/cluster read-only (api)];';
+  const blockBody = createErrorBody('cluster_block_exception', blockReason, 403);
+  const query = { metric: 'latency', enabled: true, top_n_size: '10', dataSourceId };
+
+  it.each([
+    ['the local cluster', false, createLegacyError, ''],
+    ['a data source', true, createLegacyDataSourceError, 'Data Source Error: '],
+  ])(
+    'passes a block from %s through with its 403 status',
+    async (_source, dataSourceEnabled, createError, prefix) => {
+      const context = rejectWith(createError(403, blockBody));
+      const response = await callRoute(route, context, dataSourceEnabled, query);
+      const message = `${prefix}[cluster_block_exception] ${blockReason}`;
+
+      expect(response.customError).toHaveBeenCalledWith({ statusCode: 403, body: { message } });
+      expect(logger.error).toHaveBeenCalledWith(
+        `Unable to update Query Insights settings: ${message}`
+      );
+    }
+  );
+});
+
+describe('probe and helper route errors', () => {
+  const unavailableBody = createErrorBody(
+    'cluster_manager_not_discovered_exception',
+    'no cluster manager',
+    503
+  );
+  const routes: Array<[string, boolean, (statusCode: number, body: unknown) => unknown]> = [
+    ['GET /api/cat/plugins', false, createLegacyError],
+    ['GET /api/cat/plugins', true, createLegacyDataSourceError],
+    ['GET /api/snapshot/repositories', false, createLegacyError],
+    ['GET /api/snapshot/repositories', true, createLegacyDataSourceError],
+    ['GET /api/cluster/version', false, createResponseError],
+  ];
+
+  it.each(routes)(
+    'sanitizes a security exception from %s (data source enabled: %s)',
+    async (route, dataSourceEnabled, createError) => {
+      const context = rejectWith(createError(403, securityBody));
+      const response = await callRoute(route, context, dataSourceEnabled, { dataSourceId });
+
+      expect(response.customError).toHaveBeenCalledWith({
+        statusCode: 403,
+        body: { message: QUERY_INSIGHTS_ACCESS_DENIED_TITLE },
+      });
+      expectNoUser(response);
+    }
+  );
+
+  it.each(routes)(
+    'keeps the status of other errors from %s (data source enabled: %s)',
+    async (route, dataSourceEnabled, createError) => {
+      const context = rejectWith(createError(503, unavailableBody));
+      const response = await callRoute(route, context, dataSourceEnabled, { dataSourceId });
+
+      expect(response.customError).toHaveBeenCalledWith({
+        statusCode: 503,
+        body: { message: expect.stringContaining('no cluster manager') },
+      });
+    }
+  );
+
+  it('sanitizes an inconclusive security health failure', async () => {
+    const context = rejectWith(createLegacyError(500, { ...securityBody, status: 500 }));
+    const response = await callRoute('GET /api/_plugins/_security/health', context, false);
+
+    expect(response.ok).toHaveBeenCalledWith({
+      body: { ok: false, error: QUERY_INSIGHTS_REQUEST_FAILED_MESSAGE },
+    });
+  });
+});
+
 const registerRoutes = (dataSourceEnabled = false) => {
   const routes: Record<string, { config: any; handler: Handler }> = {};
   const register = (method: string) => (config: any, handler: Handler) => {
@@ -167,7 +498,7 @@ const registerRoutes = (dataSourceEnabled = false) => {
     post: jest.fn(register('POST')),
     delete: jest.fn(register('DELETE')),
   } as any;
-  defineRoutes(router, dataSourceEnabled, {} as any);
+  defineRoutes(router, dataSourceEnabled, { error: jest.fn() } as any);
   return routes;
 };
 
@@ -242,8 +573,22 @@ describe('POST /api/tasks/{taskId}/cancel', () => {
 
     expect(response.customError).toHaveBeenCalledWith({
       statusCode: 403,
-      body: { message: 'forbidden' },
+      body: { message: QUERY_INSIGHTS_CANCEL_DENIED_MESSAGE },
     });
+  });
+
+  it('hides the user of a denied cancel', async () => {
+    const { handler } = registerRoutes()['POST /api/tasks/{taskId}/cancel'];
+    const request = jest.fn().mockRejectedValue(createResponseError(403, securityBody));
+    const response = makeErrorResponse();
+
+    await handler(makeCancelContext(request), { params: { taskId: 'n1:5' } }, response);
+
+    expect(response.customError).toHaveBeenCalledWith({
+      statusCode: 403,
+      body: { message: QUERY_INSIGHTS_CANCEL_DENIED_MESSAGE },
+    });
+    expect(JSON.stringify(response.customError.mock.calls)).not.toContain('User [');
   });
 });
 

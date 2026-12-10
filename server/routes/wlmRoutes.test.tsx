@@ -3,10 +3,35 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { errors as LegacyErrors } from 'elasticsearch';
+import { DataSourceError } from '../../../../src/plugins/data_source/common/data_sources/error';
+import { WLM_ACCESS_DENIED_MESSAGE, WLM_REQUEST_FAILED_MESSAGE } from '../../common/constants';
 import { defineWlmRoutes } from './wlmRoutes';
 import '@testing-library/jest-dom';
 
 type Handler = (ctx: any, req: any, res: any) => Promise<any> | any;
+
+const LegacyStatusErrors = LegacyErrors as unknown as Record<
+  number,
+  new (error: unknown, metadata: { statusCode: number; body: unknown }) => Error
+>;
+
+// The legacy client's error for an OpenSearch error response. Its message is '[type] reason'.
+const createLegacyError = (statusCode: number, type: string, reason: string) => {
+  const error = { type, reason };
+  return new LegacyStatusErrors[statusCode](error, {
+    statusCode,
+    body: { error, status: statusCode },
+  });
+};
+
+// The legacy client's error for a security plugin denial. Its message names the user.
+const createLegacySecurityError = () =>
+  createLegacyError(
+    403,
+    'security_exception',
+    'no permissions for [cluster:monitor/wlm/stats] and User [name=alice]'
+  );
 
 const expectNoMeta = (body: any) => {
   expect(body).toBeDefined();
@@ -42,8 +67,10 @@ describe.each<[boolean]>([[true], [false]])(
       const mockDsGetSettings = jest.fn();
       const mockCoreGetSettings = jest.fn();
 
+      // The plugin registers its logger and WLM client under wlm_plugin.
       const ctx = {
         wlm_plugin: {
+          logger: { error: jest.fn() },
           wlmClient: {
             asScoped: jest.fn(() => ({ callAsCurrentUser: mockWlmCall })),
           },
@@ -132,13 +159,12 @@ describe.each<[boolean]>([[true], [false]])(
         statusCode: 403,
       });
       mockWlmCall.mockRejectedValue(err);
-      jest.spyOn(console, 'error').mockImplementation(() => {});
 
       await handler(ctx, { query: {} }, res);
 
       expect(res.customError).toHaveBeenCalledWith({
         statusCode: 403,
-        body: { message: 'Failed to fetch WLM stats: [security_exception] no permissions' },
+        body: { message: `Failed to fetch WLM stats: ${WLM_ACCESS_DENIED_MESSAGE}` },
       });
     });
 
@@ -232,6 +258,92 @@ describe.each<[boolean]>([[true], [false]])(
       const body = res.ok.mock.calls[0][0].body;
       expect(body).toEqual({ workload_groups: [{ name: 'DEFAULT_WORKLOAD_GROUP' }] });
       expectNoMeta(body);
+    });
+
+    // Top N and Live Queries load these routes, so their errors must not name the user.
+    const loadRoutes: Array<[string, string, boolean]> = [
+      ['GET /api/_wlm/stats', 'Failed to fetch WLM stats', true],
+      ['GET /api/_wlm/workload_group', 'Failed to fetch workload groups', false],
+    ];
+
+    test.each(loadRoutes)('%s hides the user of a permission error', async (route, prefix, log) => {
+      const { ctx, mockWlmCall, mockDsCallAPI } = makeCtx();
+      const res = makeRes();
+      mockWlmCall.mockRejectedValue(createLegacySecurityError());
+      mockDsCallAPI.mockRejectedValue(new DataSourceError(createLegacySecurityError()));
+
+      await REG[route](ctx, { query: { dataSourceId: 'ds-1' } }, res);
+
+      const message = `${prefix}: ${WLM_ACCESS_DENIED_MESSAGE}`;
+      expect(res.customError).toHaveBeenCalledWith({ statusCode: 403, body: { message } });
+      expect(ctx.wlm_plugin.logger.error.mock.calls).toEqual(log ? [[message]] : []);
+      const calls = [res.customError.mock.calls, ctx.wlm_plugin.logger.error.mock.calls];
+      expect(JSON.stringify(calls)).not.toContain('User [');
+    });
+
+    test.each(loadRoutes)('%s hides the user of a failed login', async (route, prefix, log) => {
+      const { ctx, mockWlmCall, mockDsCallAPI } = makeCtx();
+      const res = makeRes();
+      const error = createLegacyError(
+        401,
+        'security_exception',
+        'login failed for User [name=alice]'
+      );
+      mockWlmCall.mockRejectedValue(error);
+      mockDsCallAPI.mockRejectedValue(new DataSourceError(error));
+
+      await REG[route](ctx, { query: { dataSourceId: 'ds-1' } }, res);
+
+      const message = `${prefix}: ${WLM_REQUEST_FAILED_MESSAGE}`;
+      expect(res.customError).toHaveBeenCalledWith({ statusCode: 401, body: { message } });
+      expect(ctx.wlm_plugin.logger.error.mock.calls).toEqual(log ? [[message]] : []);
+      const calls = [res.customError.mock.calls, ctx.wlm_plugin.logger.error.mock.calls];
+      expect(JSON.stringify(calls)).not.toContain('User [');
+    });
+
+    // A proxy can deny with its own 403 body, which may name the caller.
+    test.each(loadRoutes)('%s hides the body of a proxy denial', async (route, prefix) => {
+      const { ctx, mockWlmCall, mockDsCallAPI } = makeCtx();
+      const res = makeRes();
+      const body = { message: 'User: arn:aws:iam::123456789012:user/alice is not authorized' };
+      const error = new LegacyStatusErrors[403](undefined, { statusCode: 403, body });
+      mockWlmCall.mockRejectedValue(error);
+      mockDsCallAPI.mockRejectedValue(new DataSourceError(error));
+
+      await REG[route](ctx, { query: { dataSourceId: 'ds-1' } }, res);
+
+      const message = `${prefix}: ${WLM_ACCESS_DENIED_MESSAGE}`;
+      expect(res.customError).toHaveBeenCalledWith({ statusCode: 403, body: { message } });
+      expect(JSON.stringify(ctx.wlm_plugin.logger.error.mock.calls)).not.toContain('alice');
+    });
+
+    // OpenSearch also returns 403 for a cluster block, which is not a permission error.
+    test.each(loadRoutes)('%s keeps the reason of a cluster block', async (route, prefix) => {
+      const { ctx, mockWlmCall, mockDsCallAPI } = makeCtx();
+      const res = makeRes();
+      const reason = 'blocked by: [FORBIDDEN/6/cluster read-only (api)];';
+      const error = createLegacyError(403, 'cluster_block_exception', reason);
+      mockWlmCall.mockRejectedValue(error);
+      mockDsCallAPI.mockRejectedValue(error);
+
+      await REG[route](ctx, { query: { dataSourceId: 'ds-1' } }, res);
+
+      const message = `${prefix}: [cluster_block_exception] ${reason}`;
+      expect(res.customError).toHaveBeenCalledWith({ statusCode: 403, body: { message } });
+    });
+
+    test.each(loadRoutes)('%s keeps the message of other errors', async (route, prefix, log) => {
+      const { ctx, mockWlmCall, mockDsCallAPI } = makeCtx();
+      const res = makeRes();
+      const error = Object.assign(new Error('No living connections'), { statusCode: 503 });
+      mockWlmCall.mockRejectedValue(error);
+      mockDsCallAPI.mockRejectedValue(error);
+
+      await REG[route](ctx, { query: { dataSourceId: 'ds-1' } }, res);
+
+      const message = `${prefix}: No living connections`;
+      expect(res.customError).toHaveBeenCalledWith({ statusCode: 503, body: { message } });
+      expect(ctx.wlm_plugin.logger.error.mock.calls).toEqual(log ? [[message]] : []);
     });
 
     //
