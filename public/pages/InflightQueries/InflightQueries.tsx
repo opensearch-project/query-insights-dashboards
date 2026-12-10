@@ -277,7 +277,7 @@ export const InflightQueries = ({
       statsBody = statsRes as WlmStatsBody;
     } catch (e) {
       console.warn('[LiveQueries] Failed to fetch WLM stats', e);
-      setWlmGroupOptions([]);
+      setWlmGroupOptions((prev) => (prev.length === 0 ? prev : []));
       return {};
     }
 
@@ -337,7 +337,17 @@ export const InflightQueries = ({
     const options = queryInsightWlmNavigationSupported
       ? Array.from(activeGroupIds).map((id) => ({ id, name: idToNameMap[id] || id }))
       : [];
-    setWlmGroupOptions(options);
+    // Keep wlmGroupOptions referentially stable when the content is unchanged.
+    // Storing a fresh array/[] every call gives fetchLiveQueries (dep:
+    // wlmGroupOptions) a new identity, which re-fires fetchLiveQueriesSafe and
+    // its useEffect in a loop until React hits "Maximum update depth exceeded"
+    // and unmounts. Only replace state when the group set actually changed.
+    setWlmGroupOptions((prev) => {
+      const same =
+        prev.length === options.length &&
+        prev.every((p, i) => p.id === options[i].id && p.name === options[i].name);
+      return same ? prev : options;
+    });
     return idToNameMap;
   }, [core.http, dataSource?.id, wlmGroupId, queryInsightWlmNavigationSupported]);
 
