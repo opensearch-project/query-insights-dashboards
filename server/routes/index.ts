@@ -43,7 +43,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           });
         }
       } catch (error) {
-        console.error('Unable to get top queries: ', error);
+        console.error('Unable to get top queries: ', error?.message);
         return response.customError({
           statusCode: error.statusCode ?? 500,
           body: {
@@ -100,7 +100,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           });
         }
       } catch (error) {
-        console.error('Unable to get top queries (latency): ', error);
+        console.error('Unable to get top queries (latency): ', error?.message);
         return response.customError({
           statusCode: error.statusCode ?? 500,
           body: {
@@ -158,7 +158,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           });
         }
       } catch (error) {
-        console.error('Unable to get top queries (cpu): ', error);
+        console.error('Unable to get top queries (cpu): ', error?.message);
         return response.customError({
           statusCode: error.statusCode ?? 500,
           body: {
@@ -215,7 +215,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           });
         }
       } catch (error) {
-        console.error('Unable to get top queries (memory): ', error);
+        console.error('Unable to get top queries (memory): ', error?.message);
         return response.customError({
           statusCode: error.statusCode ?? 500,
           body: {
@@ -260,7 +260,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           });
         }
       } catch (error) {
-        console.error('Unable to get top queries: ', error);
+        console.error('Unable to get top queries: ', error?.message);
         return response.customError({
           statusCode: error.statusCode ?? 500,
           body: {
@@ -348,7 +348,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           });
         }
       } catch (error) {
-        console.error('Unable to set settings: ', error);
+        console.error('Unable to set settings: ', error?.message);
         return response.customError({
           statusCode: error.statusCode ?? 500,
           body: {
@@ -417,7 +417,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           },
         });
       } catch (error) {
-        console.error('Unable to get live queries: ', error);
+        console.error('Unable to get live queries: ', error?.message);
         return response.customError({
           statusCode: error.statusCode ?? 500,
           body: {
@@ -459,9 +459,9 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           });
         }
 
-        return response.ok({ body: { ok: true, res } });
+        return response.ok({ body: { ok: true } });
       } catch (error) {
-        console.error(error);
+        console.error(error?.message);
         return response.customError({
           statusCode: error.statusCode ?? 500,
           body: {
@@ -490,7 +490,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           },
         });
       } catch (error) {
-        console.error('Unable to get cluster version: ', error);
+        console.error('Unable to get cluster version: ', error?.message);
         return response.customError({
           statusCode: error.statusCode ?? 500,
           body: {
@@ -599,7 +599,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           return response.ok({ body: { ok: true, response: res } });
         }
       } catch (error) {
-        console.error('Unable to get snapshot repositories: ', error);
+        console.error('Unable to get snapshot repositories: ', error?.message);
         return response.customError({
           statusCode: error.statusCode ?? 500,
           body: { message: error.message || 'Internal server error' },
@@ -632,7 +632,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           return response.ok({ body: { ok: true, response: res } });
         }
       } catch (error) {
-        console.error('Unable to get cat plugins: ', error);
+        console.error('Unable to get cat plugins: ', error?.message);
         return response.customError({
           statusCode: error.statusCode ?? 500,
           body: { message: error.message || 'Internal server error' },
@@ -740,7 +740,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           return response.ok({ body: { ok: true, response: res } });
         }
       } catch (error) {
-        console.error('Unable to delete snapshot repository: ', error);
+        console.error('Unable to delete snapshot repository: ', error?.message);
         return response.customError({
           statusCode: error.statusCode ?? 500,
           body: { message: error.message || 'Internal server error' },
@@ -783,7 +783,7 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
           return response.ok({ body: { ok: true, response: res } });
         }
       } catch (error) {
-        console.error('Unable to create snapshot repository: ', error);
+        console.error('Unable to create snapshot repository: ', error?.message);
         const errorBody = error.body || error.meta?.body;
         return response.customError({
           statusCode: error.statusCode ?? 500,

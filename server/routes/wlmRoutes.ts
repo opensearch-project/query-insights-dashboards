@@ -49,7 +49,7 @@ export function defineWlmRoutes(router: IRouter, dataSourceEnabled: boolean) {
         }
         return response.ok({ body: stats });
       } catch (error: any) {
-        console.error('Failed to fetch WLM stats:', error);
+        console.error('Failed to fetch WLM stats:', error?.message);
         return response.customError({
           statusCode: extractErrorStatus(error),
           body: { message: extractErrorMessage(error, 'Failed to fetch WLM stats') },
@@ -84,7 +84,7 @@ export function defineWlmRoutes(router: IRouter, dataSourceEnabled: boolean) {
         }
         return response.ok({ body: stats });
       } catch (error: any) {
-        console.error(`Failed to fetch stats for node ${request.params.nodeId}:`, error);
+        console.error(`Failed to fetch stats for node ${request.params.nodeId}:`, error?.message);
         return response.customError({
           statusCode: error.statusCode || 500,
           body: {
@@ -193,7 +193,7 @@ export function defineWlmRoutes(router: IRouter, dataSourceEnabled: boolean) {
         }
         return response.ok({ body: result });
       } catch (e: any) {
-        console.error('Failed to create workload group:', e);
+        console.error('Failed to create workload group:', e?.message);
         return response.customError({
           statusCode: extractErrorStatus(e),
           body: { message: extractErrorMessage(e, 'Failed to create workload group') },
@@ -239,7 +239,7 @@ export function defineWlmRoutes(router: IRouter, dataSourceEnabled: boolean) {
         }
         return response.ok({ body: result });
       } catch (e: any) {
-        console.error('Failed to update workload group:', e);
+        console.error('Failed to update workload group:', e?.message);
         return response.customError({
           statusCode: extractErrorStatus(e),
           body: { message: extractErrorMessage(e, 'Failed to update workload group') },
@@ -274,7 +274,7 @@ export function defineWlmRoutes(router: IRouter, dataSourceEnabled: boolean) {
         }
         return response.ok({ body: result });
       } catch (e: any) {
-        console.error(`Failed to delete workload group '${request.params.name}':`, e);
+        console.error(`Failed to delete workload group '${request.params.name}':`, e?.message);
         return response.customError({
           statusCode: extractErrorStatus(e),
           body: {
@@ -316,7 +316,7 @@ export function defineWlmRoutes(router: IRouter, dataSourceEnabled: boolean) {
       } catch (error: any) {
         console.error(
           `Failed to fetch WLM stats for group ${request.params.workloadGroupId}:`,
-          error
+          error?.message
         );
         return response.customError({
           statusCode: error.statusCode || 500,
@@ -362,7 +362,7 @@ export function defineWlmRoutes(router: IRouter, dataSourceEnabled: boolean) {
         }
         return response.ok({ body: result });
       } catch (error: any) {
-        console.error(`Failed to create rule:`, error);
+        console.error(`Failed to create rule:`, error?.message);
         return response.customError({
           statusCode: error.statusCode || 500,
           body: { message: `Failed to create rule: ${error.message}` },
@@ -393,7 +393,7 @@ export function defineWlmRoutes(router: IRouter, dataSourceEnabled: boolean) {
         }
         return response.ok({ body: result });
       } catch (e: any) {
-        console.error('Failed to fetch rules:', e);
+        console.error('Failed to fetch rules:', e?.message);
         return response.customError({
           statusCode: extractErrorStatus(e),
           body: { message: extractErrorMessage(e, 'Failed to fetch rules') },
@@ -428,7 +428,7 @@ export function defineWlmRoutes(router: IRouter, dataSourceEnabled: boolean) {
         }
         return response.ok({ body: result });
       } catch (e: any) {
-        console.error(`Failed to delete index rule ${ruleId}:`, e);
+        console.error(`Failed to delete index rule ${ruleId}:`, e?.message);
         return response.customError({
           statusCode: extractErrorStatus(e),
           body: {
@@ -478,9 +478,9 @@ export function defineWlmRoutes(router: IRouter, dataSourceEnabled: boolean) {
         }
         return response.ok({ body: result });
       } catch (error) {
-        console.error('Error updating rule:', error);
+        console.error('Error updating rule:', error?.message);
         return response.customError({
-          body: error.message || error,
+          body: error.message || 'Failed to update rule',
           statusCode: error.statusCode || 500,
         });
       }
