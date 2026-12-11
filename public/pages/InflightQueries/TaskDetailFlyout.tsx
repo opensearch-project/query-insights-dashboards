@@ -29,7 +29,11 @@ import {
   RichLiveQueryRecord,
   TaskDetailRecord,
 } from '../../../types/types';
-import { QUERY_SOURCE_BADGE_COLORS, SEARCH_ACTION } from '../../utils/live-query-utils';
+import {
+  QUERY_SOURCE_BADGE_COLORS,
+  SEARCH_ACTION,
+  formatIndices,
+} from '../../utils/live-query-utils';
 import { recordedSearchColumns } from '../../utils/recorded-search-columns';
 
 const PanelItem = ({ label, value }: { label: string; value: string | number }) => (
@@ -203,7 +207,9 @@ export const TaskDetailFlyout: React.FC<Props> = ({
     { field: 'node_id', name: 'Node ID', truncateText: true },
     {
       name: 'Indices',
-      render: (t: TaskDetailRecord) => t.description?.match(/indices\[([^\]]+)\]/)?.[1] ?? '-',
+      // Shown as in Task Summary and the table, "a, b".
+      render: (t: TaskDetailRecord) =>
+        formatIndices(t.description?.match(/indices\[([^\]]*)\]/)?.[1]),
     },
     { name: 'CPU Time (ms)', render: (t: TaskDetailRecord) => (t.cpu_nanos / 1e6).toFixed(2) },
     { name: 'Memory (bytes)', render: (t: TaskDetailRecord) => t.memory_bytes },

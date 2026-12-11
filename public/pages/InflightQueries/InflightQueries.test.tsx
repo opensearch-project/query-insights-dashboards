@@ -2442,11 +2442,24 @@ describe('InflightQueries - live and finished row normalization', () => {
       expect(getMainTable().querySelectorAll('tbody tr')).toHaveLength(2);
     });
 
-    // A suggested value with spaces is put in the search bar in quotes.
-    for (const value of ['search_type = "query then fetch"', 'index = "logs-a, logs-b"']) {
+    // Picking a suggested value with spaces puts it in the search bar in quotes.
+    const searchBar = screen.getByLabelText('Dynamic search bar') as HTMLInputElement;
+    for (const [field, value] of [
+      ['search_type', 'query then fetch'],
+      ['index', 'logs-a, logs-b'],
+    ]) {
       await act(async () => {
-        fireEvent.change(screen.getByLabelText('Dynamic search bar'), { target: { value } });
+        fireEvent.change(searchBar, { target: { value: '' } });
+        fireEvent.change(searchBar, { target: { value: `${field} = ` } });
       });
+      const option = screen
+        .getAllByRole('option')
+        .find((o) => o.querySelector('span')?.textContent === value) as HTMLElement;
+      expect(option).toBeTruthy();
+      await act(async () => {
+        fireEvent.mouseDown(option);
+      });
+      expect(searchBar.value).toBe(`${field} = "${value}" `);
 
       await waitFor(() => {
         const rows = getMainTable().querySelectorAll('tbody tr');
@@ -2676,6 +2689,26 @@ describe('InflightQueries - PPL queries', () => {
     const code = (title.closest('.euiFlyout') as HTMLElement).querySelector('.euiCodeBlock__code');
     expect(code?.textContent).toBe(PPL_TEXT);
     expect(flyout.getByText('Kill Query')).toBeInTheDocument();
+  });
+
+  it("lists a running PPL query's search indices the way Task Summary does", async () => {
+    const payload = JSON.parse(JSON.stringify(stubLiveQueriesPpl.running_search));
+    for (const q of payload.response.live_queries) {
+      for (const task of q.shard_tasks || []) {
+        if (task.description) {
+          task.description = task.description.replace('indices[qibig]', 'indices[logs,metrics]');
+        }
+      }
+    }
+    await renderPage(payload);
+
+    within(rowOf(PPL_ID)).getByText(PPL_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${PPL_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    const searches = tableUnder(flyout.getByText('Child Search Tasks'));
+    expect(searches.getByText('logs, metrics')).toBeInTheDocument();
+    expect(searches.queryByText('logs,metrics')).not.toBeInTheDocument();
   });
 
   it('lists only shard tasks in the flyout of a DSL search', async () => {

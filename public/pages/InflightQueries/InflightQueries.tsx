@@ -72,8 +72,10 @@ import { SearchQueryRecord } from '../../../types/types';
 import { useColumnVisibility, ColumnDef } from '../../hooks/useColumnVisibility';
 import { ColumnVisibilityPopover } from '../../components/ColumnVisibilityPopover';
 import {
+  EMPTY_VALUE,
   QUERY_SOURCE_BADGE_COLORS,
   finishedPplIndices,
+  formatIndices,
   liveQuerySource,
   pplIndices,
   pplQueryText,
@@ -118,17 +120,6 @@ interface TableSort {
 // Default sort for the live queries table: longest-running queries first.
 // Computed columns (no `field`) are referenced by their column `name`.
 const DEFAULT_TABLE_SORT: TableSort = { field: 'Time elapsed', direction: 'desc' };
-
-// Placeholder for a missing value, shared by live and finished rows (matches Username).
-const EMPTY_VALUE = '-';
-
-// Live rows read indices from the task description ("a,b"), finished rows get an array.
-// Both are shown as "a, b".
-const formatIndices = (indices?: string | string[]): string => {
-  const list = Array.isArray(indices) ? indices : (indices ?? '').split(',');
-  const names = list.map((name) => String(name).trim()).filter((name) => name !== '');
-  return names.length > 0 ? names.join(', ') : EMPTY_VALUE;
-};
 
 // Live rows read "QUERY_THEN_FETCH" from the task description, finished rows get
 // "query_then_fetch". Both are shown as "query then fetch".

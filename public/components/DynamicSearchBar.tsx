@@ -497,8 +497,12 @@ export const DynamicSearchBar: React.FC<DynamicSearchBarProps> = ({
         break;
       }
       case 'value': {
-        // If value contains spaces, wrap in quotes
-        const val = selectedLabel.includes(' ') ? `"${selectedLabel}"` : selectedLabel;
+        // Wrap a value with spaces in quotes. A value that starts with a quote is wrapped too, so
+        // parseExpression drops only the added pair and keeps the value's own quotes.
+        const val =
+          selectedLabel.includes(' ') || /^["']/.test(selectedLabel)
+            ? `"${selectedLabel}"`
+            : selectedLabel;
         // Ensure space between operator and value
         newValue = newValue.endsWith(' ') ? newValue + val + ' ' : newValue + ' ' + val + ' ';
         break;

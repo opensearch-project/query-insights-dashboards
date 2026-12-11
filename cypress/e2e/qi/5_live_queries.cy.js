@@ -635,13 +635,13 @@ describe('Task Detail Flyout', () => {
     // Cancelled task should show View Top N
     cy.contains('View Top N').should('be.visible');
 
-    // Should NOT show Kill Query
     cy.get('.euiFlyout').within(() => {
+      // Should NOT show Kill Query
       cy.contains('Kill Query').should('not.exist');
-    });
 
-    // Status badge should be danger (cancelled)
-    cy.get('.euiBadge').contains('Cancelled').should('be.visible');
+      // Status badge should be danger (cancelled)
+      cy.get('.euiBadge').contains('Cancelled').should('be.visible');
+    });
   });
 
   it('closes flyout when close button is clicked', () => {
