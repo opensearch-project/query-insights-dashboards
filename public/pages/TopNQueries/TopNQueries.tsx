@@ -694,32 +694,49 @@ const TopNQueries = ({
             }
 
             latestConfigRequestId.current += 1;
+            // Apply only what this save wrote. A save that waited behind another one can carry
+            // values from before that save finished for the settings it did not change, and
+            // those must not replace what the earlier save wrote.
+            const sent = (key: string) => key in queryParams;
             if (
-              metric === MetricType.LATENCY ||
-              metric === MetricType.CPU ||
-              metric === MetricType.MEMORY
+              sent('enabled') &&
+              (metric === MetricType.LATENCY ||
+                metric === MetricType.CPU ||
+                metric === MetricType.MEMORY)
             ) {
               enabledMetricsRef.current = {
                 ...enabledMetricsRef.current,
                 [metric]: enabled,
               };
             }
-            setMetricSettings(metric, {
-              isEnabled: enabled,
-              currTopN: newTopN,
-              currWindowSize: newWindowSize,
-              currTimeUnit: newTimeUnit,
-            });
-            setGroupBySettings({ groupBy: newGroupBy });
-            setDataRetentionSettings({
-              deleteAfterDays: newDeleteAfterDays,
-              exporterType: newExporterType,
-            });
-            setRemoteExporterSettings({
-              enabled: newRemoteEnabled,
-              repository: newRemoteRepository,
-              path: newRemotePath,
-            });
+            if (sent('enabled') || sent('top_n_size') || sent('window_size')) {
+              setMetricSettings(metric, {
+                ...(sent('enabled') && { isEnabled: enabled }),
+                ...(sent('top_n_size') && { currTopN: newTopN }),
+                ...(sent('window_size') && {
+                  currWindowSize: newWindowSize,
+                  currTimeUnit: newTimeUnit,
+                }),
+              });
+            }
+            if (sent('group_by')) {
+              setGroupBySettings({ groupBy: newGroupBy });
+            }
+            if (sent('delete_after_days') || sent('exporterType')) {
+              setDataRetentionSettings((prev) => ({
+                ...prev,
+                ...(sent('delete_after_days') && { deleteAfterDays: newDeleteAfterDays }),
+                ...(sent('exporterType') && { exporterType: newExporterType }),
+              }));
+            }
+            if (sent('remote_enabled') || sent('remote_repository') || sent('remote_path')) {
+              setRemoteExporterSettings((prev) => ({
+                ...prev,
+                ...(sent('remote_enabled') && { enabled: newRemoteEnabled }),
+                ...(sent('remote_repository') && { repository: newRemoteRepository }),
+                ...(sent('remote_path') && { path: newRemotePath }),
+              }));
+            }
             setConfigurationLoadState('ready');
             // Saved settings can change which queries are listed, so fetch them once more.
             void retrieveQueries(timeRangeRef.current.start, timeRangeRef.current.end);

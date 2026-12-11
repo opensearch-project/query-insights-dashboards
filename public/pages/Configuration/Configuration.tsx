@@ -475,6 +475,19 @@ const Configuration = ({
       if (!isCurrentRequest()) {
         return;
       }
+      // The form now holds what was saved. Make it the baseline, so the form has no unsaved
+      // edits and the next settings update from the page replaces it with the saved settings.
+      // This relies on React rendering this update together with the page's update from the same
+      // save, so nothing may be awaited between the page applying a save and this point.
+      setMetricSettingsMap((prev) => ({
+        ...prev,
+        [metric]: { isEnabled, currTopN: topNSize, currWindowSize: windowSize, currTimeUnit: time },
+      }));
+      setGroupBySettingMap({ groupBy: { groupBy } });
+      setDataRetentionSettingMap({ dataRetention: { deleteAfterDays, exporterType } });
+      setRemoteExporterSettingMap({
+        remoteExporter: { enabled: remoteEnabled, repository: remoteRepository, path: remotePath },
+      });
       core.notifications.toasts.addSuccess('Saved Query Insights settings.');
     } catch (error) {
       // Show failures even after the user leaves this page or picks another data source, so that

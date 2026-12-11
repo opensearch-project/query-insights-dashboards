@@ -337,6 +337,23 @@ describe('Configuration Component', () => {
     expect(getTopNSizeConfiguration()[0]).toHaveValue(7);
   });
 
+  it('shows the saved settings after its own save, including one it held from before an earlier save', async () => {
+    const { rerender } = renderConfiguration();
+    fireEvent.change(document.querySelector('select#minutes')!, { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(addSuccess).toHaveBeenCalledWith('Saved Query Insights settings.'));
+
+    // The page now has this save's window and, from an earlier save, a Top N size of 7.
+    rerender(
+      getConfigurationView({
+        latencySettings: { ...defaultLatencySettings, currTopN: '7', currWindowSize: '5' },
+      })
+    );
+
+    expect(getTopNSizeConfiguration()[0]).toHaveValue(7);
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+  });
+
   it('preserves an unsaved draft when persisted settings change', () => {
     const { rerender } = renderConfiguration();
     fireEvent.change(getTopNSizeConfiguration()[0], { target: { value: '9' } });

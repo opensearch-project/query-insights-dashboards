@@ -474,6 +474,179 @@ describe('TopNQueries Component', () => {
     expect(mockConfigurationProps?.latencySettings.currTopN).toBe('7');
   });
 
+  it('keeps an earlier save when a save queued behind it carries that setting from before it finished', async () => {
+    const [firstUpdate, secondUpdate] = deferSaveResponses(2);
+    mockSettingsReads(() => latencyOnlySettings());
+    selectDataSource('source-a');
+    await renderConfiguration();
+    const props = mockConfigurationProps!;
+    const save = (topN: string, windowSize: string) =>
+      props.configInfo(
+        false,
+        true,
+        'latency',
+        topN,
+        windowSize,
+        'HOURS',
+        props.dataRetentionSettings.exporterType,
+        props.groupBySettings.groupBy,
+        props.dataRetentionSettings.deleteAfterDays,
+        props.remoteExporterSettings.enabled,
+        props.remoteExporterSettings.repository,
+        props.remoteExporterSettings.path
+      );
+    let firstSave: Promise<void> = Promise.resolve();
+    let secondSave: Promise<void> = Promise.resolve();
+    await act(async () => {
+      // The first save changes the Top N size. The second comes from a Configuration view opened
+      // while the first save was pending, so it still holds the old size and changes the window.
+      firstSave = save('7', '1');
+      secondSave = save('10', '2');
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      firstUpdate.resolve({ ok: true });
+      await firstSave;
+    });
+    await waitFor(() => expect(mockCore.http.put).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      secondUpdate.resolve({ ok: true });
+      await secondSave;
+    });
+
+    expect((mockCore.http.put as jest.Mock).mock.calls.map(([, { query }]) => query)).toEqual([
+      { metric: 'latency', dataSourceId: 'source-a', top_n_size: '7' },
+      { metric: 'latency', dataSourceId: 'source-a', window_size: '2h' },
+    ]);
+    expect(mockConfigurationProps?.latencySettings).toEqual({
+      isEnabled: true,
+      currTopN: '7',
+      currWindowSize: '2',
+      currTimeUnit: 'HOURS',
+    });
+  });
+
+  // Starts a latency save like Configuration does, without waiting for it, passing the saved value
+  // of every setting not in changes.
+  const startLatencySave = (changes: Partial<Record<string, string | boolean>>) => {
+    const props = mockConfigurationProps!;
+    return props.configInfo(
+      false,
+      (changes.enabled as boolean | undefined) ?? props.latencySettings.isEnabled,
+      'latency',
+      (changes.topN as string | undefined) ?? props.latencySettings.currTopN,
+      (changes.windowSize as string | undefined) ?? props.latencySettings.currWindowSize,
+      (changes.timeUnit as string | undefined) ?? props.latencySettings.currTimeUnit,
+      (changes.exporterType as string | undefined) ?? props.dataRetentionSettings.exporterType,
+      (changes.groupBy as string | undefined) ?? props.groupBySettings.groupBy,
+      (changes.deleteAfterDays as string | undefined) ??
+        props.dataRetentionSettings.deleteAfterDays,
+      (changes.remoteEnabled as boolean | undefined) ?? props.remoteExporterSettings.enabled,
+      (changes.remoteRepository as string | undefined) ?? props.remoteExporterSettings.repository,
+      (changes.remotePath as string | undefined) ?? props.remoteExporterSettings.path
+    );
+  };
+
+  it.each([
+    [
+      'enabled',
+      { enabled: false },
+      { enabled: false },
+      (p: MockConfigurationProps) => p.latencySettings.isEnabled,
+      false,
+    ],
+    [
+      'the window size',
+      { windowSize: '2' },
+      { window_size: '2h' },
+      (p: MockConfigurationProps) => p.latencySettings.currWindowSize,
+      '2',
+    ],
+    [
+      'the window unit',
+      { timeUnit: 'MINUTES' },
+      { window_size: '1m' },
+      (p: MockConfigurationProps) => p.latencySettings.currTimeUnit,
+      'MINUTES',
+    ],
+    [
+      'the group by',
+      { groupBy: 'similarity' },
+      { group_by: 'similarity' },
+      (p: MockConfigurationProps) => p.groupBySettings.groupBy,
+      'similarity',
+    ],
+    [
+      'the exporter type',
+      { exporterType: 'none' },
+      { exporterType: 'none' },
+      (p: MockConfigurationProps) => p.dataRetentionSettings.exporterType,
+      'none',
+    ],
+    [
+      'the delete after days',
+      { deleteAfterDays: '30' },
+      { delete_after_days: '30' },
+      (p: MockConfigurationProps) => p.dataRetentionSettings.deleteAfterDays,
+      '30',
+    ],
+    [
+      'remote enabled',
+      { remoteEnabled: true },
+      { remote_enabled: true },
+      (p: MockConfigurationProps) => p.remoteExporterSettings.enabled,
+      true,
+    ],
+    [
+      'the remote repository',
+      { remoteRepository: 'repo1' },
+      { remote_repository: 'repo1' },
+      (p: MockConfigurationProps) => p.remoteExporterSettings.repository,
+      'repo1',
+    ],
+    [
+      'the remote path',
+      { remotePath: 'custom' },
+      { remote_path: 'custom' },
+      (p: MockConfigurationProps) => p.remoteExporterSettings.path,
+      'custom',
+    ],
+  ])(
+    'keeps %s from an earlier save when a save queued behind it still holds the old value',
+    async (_setting, firstChange, sent, read, saved) => {
+      const [firstUpdate, secondUpdate] = deferSaveResponses(2);
+      mockSettingsReads(() => latencyOnlySettings());
+      selectDataSource('source-a');
+      await renderConfiguration();
+      let firstSave: Promise<void> = Promise.resolve();
+      let secondSave: Promise<void> = Promise.resolve();
+      await act(async () => {
+        firstSave = startLatencySave(firstChange);
+        // Queued behind the first save, this one still holds the setting's old value.
+        secondSave = startLatencySave({ topN: '11' });
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        firstUpdate.resolve({ ok: true });
+        await firstSave;
+      });
+      await waitFor(() => expect(mockCore.http.put).toHaveBeenCalledTimes(2));
+      await act(async () => {
+        secondUpdate.resolve({ ok: true });
+        await secondSave;
+      });
+
+      expect((mockCore.http.put as jest.Mock).mock.calls.map(([, { query }]) => query)).toEqual([
+        { metric: 'latency', dataSourceId: 'source-a', ...sent },
+        { metric: 'latency', dataSourceId: 'source-a', top_n_size: '11' },
+      ]);
+      expect(read(mockConfigurationProps!)).toBe(saved);
+      expect(mockConfigurationProps?.latencySettings.currTopN).toBe('11');
+    }
+  );
+
   // Saves latency like Configuration does, passing the saved value of every setting not in changes.
   const saveLatency = async (
     changes: Partial<{

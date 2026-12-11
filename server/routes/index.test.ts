@@ -440,6 +440,29 @@ describe('settings update body', () => {
   const route = 'PUT /api/update_settings';
   const writtenSettings = (call: jest.Mock) => call.mock.calls[0][1].body.persistent;
 
+  // Runs the query through the route's own validation, so an omitted flag is checked as the
+  // handler really receives it. toStrictEqual fails if an omitted flag is written as false.
+  it.each([
+    [
+      'omits enabled and remote_enabled',
+      { metric: 'latency', top_n_size: '7' },
+      { 'search.insights.top_queries.latency.top_n_size': '7' },
+    ],
+    [
+      'sends enabled as false',
+      { metric: 'latency', enabled: 'false' },
+      { 'search.insights.top_queries.latency.enabled': false },
+    ],
+  ])('writes only what the validated query carries when it %s', async (_case, raw, written) => {
+    const { config, handler } = registerRoutes()[route];
+    const { context, localCall } = makeContext();
+    localCall.mockResolvedValue({ acknowledged: true });
+
+    await handler(context, { query: config.validate.query.validate(raw) }, makeErrorResponse());
+
+    expect(writtenSettings(localCall)).toStrictEqual(written);
+  });
+
   it.each([
     ['the local cluster', false],
     ['a data source', true],
