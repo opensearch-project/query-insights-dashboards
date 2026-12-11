@@ -29,11 +29,18 @@ interface MockConfigurationProps {
   configInfo: (...args: any[]) => Promise<any>;
   onDataSourceChange: () => Promise<void> | void;
   latencySettings: {
+    isEnabled: boolean;
     currTopN: string;
+    currWindowSize: string;
+    currTimeUnit: string;
   };
   cpuSettings: {
     isEnabled: boolean;
   };
+  groupBySettings: { groupBy: string };
+  dataRetentionSettings: { deleteAfterDays: string; exporterType: string };
+  remoteExporterSettings: { enabled: boolean; repository: string; path: string };
+  remoteExporterSupported: boolean;
 }
 
 let mockConfigurationProps: MockConfigurationProps | undefined;
@@ -465,6 +472,343 @@ describe('TopNQueries Component', () => {
       await save;
     });
     expect(mockConfigurationProps?.latencySettings.currTopN).toBe('7');
+  });
+
+  it('keeps an earlier save when a save queued behind it carries that setting from before it finished', async () => {
+    const [firstUpdate, secondUpdate] = deferSaveResponses(2);
+    mockSettingsReads(() => latencyOnlySettings());
+    selectDataSource('source-a');
+    await renderConfiguration();
+    const props = mockConfigurationProps!;
+    const save = (topN: string, windowSize: string) =>
+      props.configInfo(
+        false,
+        true,
+        'latency',
+        topN,
+        windowSize,
+        'HOURS',
+        props.dataRetentionSettings.exporterType,
+        props.groupBySettings.groupBy,
+        props.dataRetentionSettings.deleteAfterDays,
+        props.remoteExporterSettings.enabled,
+        props.remoteExporterSettings.repository,
+        props.remoteExporterSettings.path
+      );
+    let firstSave: Promise<void> = Promise.resolve();
+    let secondSave: Promise<void> = Promise.resolve();
+    await act(async () => {
+      // The first save changes the Top N size. The second comes from a Configuration view opened
+      // while the first save was pending, so it still holds the old size and changes the window.
+      firstSave = save('7', '1');
+      secondSave = save('10', '2');
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      firstUpdate.resolve({ ok: true });
+      await firstSave;
+    });
+    await waitFor(() => expect(mockCore.http.put).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      secondUpdate.resolve({ ok: true });
+      await secondSave;
+    });
+
+    expect((mockCore.http.put as jest.Mock).mock.calls.map(([, { query }]) => query)).toEqual([
+      { metric: 'latency', dataSourceId: 'source-a', top_n_size: '7' },
+      { metric: 'latency', dataSourceId: 'source-a', window_size: '2h' },
+    ]);
+    expect(mockConfigurationProps?.latencySettings).toEqual({
+      isEnabled: true,
+      currTopN: '7',
+      currWindowSize: '2',
+      currTimeUnit: 'HOURS',
+    });
+  });
+
+  // Starts a latency save like Configuration does, without waiting for it, passing the saved value
+  // of every setting not in changes.
+  const startLatencySave = (changes: Partial<Record<string, string | boolean>>) => {
+    const props = mockConfigurationProps!;
+    return props.configInfo(
+      false,
+      (changes.enabled as boolean | undefined) ?? props.latencySettings.isEnabled,
+      'latency',
+      (changes.topN as string | undefined) ?? props.latencySettings.currTopN,
+      (changes.windowSize as string | undefined) ?? props.latencySettings.currWindowSize,
+      (changes.timeUnit as string | undefined) ?? props.latencySettings.currTimeUnit,
+      (changes.exporterType as string | undefined) ?? props.dataRetentionSettings.exporterType,
+      (changes.groupBy as string | undefined) ?? props.groupBySettings.groupBy,
+      (changes.deleteAfterDays as string | undefined) ??
+        props.dataRetentionSettings.deleteAfterDays,
+      (changes.remoteEnabled as boolean | undefined) ?? props.remoteExporterSettings.enabled,
+      (changes.remoteRepository as string | undefined) ?? props.remoteExporterSettings.repository,
+      (changes.remotePath as string | undefined) ?? props.remoteExporterSettings.path
+    );
+  };
+
+  it.each([
+    [
+      'enabled',
+      { enabled: false },
+      { enabled: false },
+      (p: MockConfigurationProps) => p.latencySettings.isEnabled,
+      false,
+    ],
+    [
+      'the window size',
+      { windowSize: '2' },
+      { window_size: '2h' },
+      (p: MockConfigurationProps) => p.latencySettings.currWindowSize,
+      '2',
+    ],
+    [
+      'the window unit',
+      { timeUnit: 'MINUTES' },
+      { window_size: '1m' },
+      (p: MockConfigurationProps) => p.latencySettings.currTimeUnit,
+      'MINUTES',
+    ],
+    [
+      'the group by',
+      { groupBy: 'similarity' },
+      { group_by: 'similarity' },
+      (p: MockConfigurationProps) => p.groupBySettings.groupBy,
+      'similarity',
+    ],
+    [
+      'the exporter type',
+      { exporterType: 'none' },
+      { exporterType: 'none' },
+      (p: MockConfigurationProps) => p.dataRetentionSettings.exporterType,
+      'none',
+    ],
+    [
+      'the delete after days',
+      { deleteAfterDays: '30' },
+      { delete_after_days: '30' },
+      (p: MockConfigurationProps) => p.dataRetentionSettings.deleteAfterDays,
+      '30',
+    ],
+    [
+      'remote enabled',
+      { remoteEnabled: true },
+      { remote_enabled: true },
+      (p: MockConfigurationProps) => p.remoteExporterSettings.enabled,
+      true,
+    ],
+    [
+      'the remote repository',
+      { remoteRepository: 'repo1' },
+      { remote_repository: 'repo1' },
+      (p: MockConfigurationProps) => p.remoteExporterSettings.repository,
+      'repo1',
+    ],
+    [
+      'the remote path',
+      { remotePath: 'custom' },
+      { remote_path: 'custom' },
+      (p: MockConfigurationProps) => p.remoteExporterSettings.path,
+      'custom',
+    ],
+  ])(
+    'keeps %s from an earlier save when a save queued behind it still holds the old value',
+    async (_setting, firstChange, sent, read, saved) => {
+      const [firstUpdate, secondUpdate] = deferSaveResponses(2);
+      mockSettingsReads(() => latencyOnlySettings());
+      selectDataSource('source-a');
+      await renderConfiguration();
+      let firstSave: Promise<void> = Promise.resolve();
+      let secondSave: Promise<void> = Promise.resolve();
+      await act(async () => {
+        firstSave = startLatencySave(firstChange);
+        // Queued behind the first save, this one still holds the setting's old value.
+        secondSave = startLatencySave({ topN: '11' });
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        firstUpdate.resolve({ ok: true });
+        await firstSave;
+      });
+      await waitFor(() => expect(mockCore.http.put).toHaveBeenCalledTimes(2));
+      await act(async () => {
+        secondUpdate.resolve({ ok: true });
+        await secondSave;
+      });
+
+      expect((mockCore.http.put as jest.Mock).mock.calls.map(([, { query }]) => query)).toEqual([
+        { metric: 'latency', dataSourceId: 'source-a', ...sent },
+        { metric: 'latency', dataSourceId: 'source-a', top_n_size: '11' },
+      ]);
+      expect(read(mockConfigurationProps!)).toBe(saved);
+      expect(mockConfigurationProps?.latencySettings.currTopN).toBe('11');
+    }
+  );
+
+  // Saves latency like Configuration does, passing the saved value of every setting not in changes.
+  const saveLatency = async (
+    changes: Partial<{
+      enabled: boolean;
+      topN: string;
+      windowSize: string;
+      timeUnit: string;
+      exporterType: string;
+      groupBy: string;
+      deleteAfterDays: string;
+      remoteEnabled: boolean;
+      remoteRepository: string;
+      remotePath: string;
+    }>
+  ) => {
+    const props = mockConfigurationProps!;
+    await act(async () => {
+      await props.configInfo(
+        false,
+        changes.enabled ?? props.latencySettings.isEnabled,
+        'latency',
+        changes.topN ?? props.latencySettings.currTopN,
+        changes.windowSize ?? props.latencySettings.currWindowSize,
+        changes.timeUnit ?? props.latencySettings.currTimeUnit,
+        changes.exporterType ?? props.dataRetentionSettings.exporterType,
+        changes.groupBy ?? props.groupBySettings.groupBy,
+        changes.deleteAfterDays ?? props.dataRetentionSettings.deleteAfterDays,
+        changes.remoteEnabled ?? props.remoteExporterSettings.enabled,
+        changes.remoteRepository ?? props.remoteExporterSettings.repository,
+        changes.remotePath ?? props.remoteExporterSettings.path
+      );
+    });
+  };
+
+  it.each([
+    ['enabled', { enabled: false }, { enabled: false }],
+    ['the Top N size', { topN: '11' }, { top_n_size: '11' }],
+    ['the window size', { windowSize: '2' }, { window_size: '2h' }],
+    ['the window unit', { timeUnit: 'MINUTES' }, { window_size: '1m' }],
+    ['the group by', { groupBy: 'similarity' }, { group_by: 'similarity' }],
+    ['the exporter type', { exporterType: 'none' }, { exporterType: 'none' }],
+    ['the delete after days', { deleteAfterDays: '30' }, { delete_after_days: '30' }],
+    ['remote enabled', { remoteEnabled: true }, { remote_enabled: true }],
+    ['the remote repository', { remoteRepository: 'repo1' }, { remote_repository: 'repo1' }],
+    ['the remote path', { remotePath: 'custom' }, { remote_path: 'custom' }],
+    ['a cleared remote path', { remotePath: '' }, { remote_path: '' }],
+  ])('sends only %s when only it changed', async (_setting, changes, sent) => {
+    (mockCore.http.put as jest.Mock).mockResolvedValue({ ok: true });
+    mockSettingsReads(() => latencyOnlySettings());
+    selectDataSource('source-a');
+    await renderConfiguration();
+
+    await saveLatency(changes);
+
+    expect(mockCore.http.put).toHaveBeenCalledWith('/api/update_settings', {
+      query: { metric: 'latency', dataSourceId: 'source-a', ...sent },
+    });
+  });
+
+  it('shows and keeps the saved size and window of a disabled metric when it is turned on', async () => {
+    (mockCore.http.put as jest.Mock).mockResolvedValue({ ok: true });
+    mockSettingsReads(() =>
+      topQueriesSettings({
+        latency: { enabled: 'false', top_n_size: '50', window_size: '10m' },
+        cpu: { enabled: 'false' },
+        memory: { enabled: 'false' },
+      })
+    );
+    await renderConfiguration();
+    const savedLatency = { currTopN: '50', currWindowSize: '10', currTimeUnit: 'MINUTES' };
+    expect(mockConfigurationProps?.latencySettings).toEqual({ isEnabled: false, ...savedLatency });
+
+    await saveLatency({ enabled: true });
+
+    // The cluster keeps the saved size and window, so turning the metric on sends only enabled.
+    expect(mockCore.http.put).toHaveBeenCalledWith('/api/update_settings', {
+      query: { metric: 'latency', dataSourceId: undefined, enabled: true },
+    });
+    expect(mockConfigurationProps?.latencySettings).toEqual({ isEnabled: true, ...savedLatency });
+  });
+
+  it('shows the defaults, not the previous data source values, for a disabled metric without them', async () => {
+    mockSettingsReads((dataSourceId) =>
+      topQueriesSettings({
+        latency:
+          dataSourceId === 'source-b'
+            ? { enabled: 'false' }
+            : { enabled: 'true', top_n_size: '25', window_size: '30m' },
+        cpu: { enabled: 'false' },
+        memory: { enabled: 'false' },
+      })
+    );
+    selectDataSource('source-a');
+    await renderConfiguration();
+
+    await switchConfigurationDataSource('source-b');
+
+    await waitFor(() =>
+      expect(mockConfigurationProps?.latencySettings).toEqual({
+        isEnabled: false,
+        currTopN: '10',
+        currWindowSize: '5',
+        currTimeUnit: 'MINUTES',
+      })
+    );
+  });
+
+  const withTopQueries = (topQueries: object) => ({
+    search: { insights: { top_queries: topQueries } },
+  });
+  const remoteExporter = {
+    exporter: { remote: { enabled: 'true', repository: 'repo1', path: 'custom' } },
+  };
+  const noRemoteExporter = { exporter: { type: 'none' } };
+  const latencyOnlyTopQueries =
+    latencyOnlySettings().response.persistent.search.insights.top_queries;
+
+  it.each([
+    ['lists no remote exporter settings', { defaults: withTopQueries(noRemoteExporter) }, false],
+    [
+      'lists the remote exporter settings in its defaults',
+      { defaults: withTopQueries(remoteExporter) },
+      true,
+    ],
+    [
+      'has the remote exporter settings set in persistent',
+      {
+        persistent: withTopQueries({ ...latencyOnlyTopQueries, ...remoteExporter }),
+        defaults: withTopQueries(noRemoteExporter),
+      },
+      true,
+    ],
+    [
+      'has the remote exporter settings set in transient',
+      { transient: withTopQueries(remoteExporter), defaults: withTopQueries(noRemoteExporter) },
+      true,
+    ],
+    ['sends no defaults', {}, true],
+  ])(
+    'tells Configuration whether the cluster has the remote exporter when it %s',
+    async (_case, settings, supported) => {
+      mockSettingsReads(() => ({ response: { ...latencyOnlySettings().response, ...settings } }));
+      await renderConfiguration();
+
+      expect(mockConfigurationProps?.remoteExporterSupported).toBe(supported);
+    }
+  );
+
+  it('shows the remote exporter again after switching from a cluster without it', async () => {
+    mockSettingsReads((dataSourceId) => ({
+      response: {
+        ...latencyOnlySettings().response,
+        defaults: withTopQueries(dataSourceId === 'source-b' ? remoteExporter : noRemoteExporter),
+      },
+    }));
+    selectDataSource('source-a');
+    await renderConfiguration();
+    expect(mockConfigurationProps?.remoteExporterSupported).toBe(false);
+
+    await switchConfigurationDataSource('source-b');
+
+    await waitFor(() => expect(mockConfigurationProps?.remoteExporterSupported).toBe(true));
   });
 
   it.each([

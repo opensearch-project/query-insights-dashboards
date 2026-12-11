@@ -439,6 +439,83 @@ describe('settings update cluster blocks', () => {
   );
 });
 
+describe('settings update body', () => {
+  const route = 'PUT /api/update_settings';
+  const writtenSettings = (call: jest.Mock) => call.mock.calls[0][1].body.persistent;
+
+  // Runs the query through the route's own validation, so an omitted flag is checked as the
+  // handler really receives it. toStrictEqual fails if an omitted flag is written as false.
+  it.each([
+    [
+      'omits enabled and remote_enabled',
+      { metric: 'latency', top_n_size: '7' },
+      { 'search.insights.top_queries.latency.top_n_size': '7' },
+    ],
+    [
+      'sends enabled as false',
+      { metric: 'latency', enabled: 'false' },
+      { 'search.insights.top_queries.latency.enabled': false },
+    ],
+  ])('writes only what the validated query carries when it %s', async (_case, raw, written) => {
+    const { config, handler } = registerRoutes()[route];
+    const { context, localCall } = makeContext();
+    localCall.mockResolvedValue({ acknowledged: true });
+
+    await handler(context, { query: config.validate.query.validate(raw) }, makeErrorResponse());
+
+    expect(writtenSettings(localCall)).toStrictEqual(written);
+  });
+
+  it.each([
+    ['the local cluster', false],
+    ['a data source', true],
+  ])('writes only the settings the request carries to %s', async (_source, dataSourceEnabled) => {
+    const local = jest.fn().mockResolvedValue({ acknowledged: true });
+    const dataSource = jest.fn().mockResolvedValue({ acknowledged: true });
+    await callRoute(route, createContext(local, dataSource), dataSourceEnabled, {
+      metric: 'latency',
+      top_n_size: '11',
+      dataSourceId,
+    });
+
+    const [written, unused] = dataSourceEnabled ? [dataSource, local] : [local, dataSource];
+    expect(written).toHaveBeenCalledWith('queryInsights.setSettings', {
+      body: { persistent: { 'search.insights.top_queries.latency.top_n_size': '11' } },
+    });
+    expect(unused).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ enabled: false }, { 'search.insights.top_queries.latency.enabled': false }],
+    [{ enabled: true }, { 'search.insights.top_queries.latency.enabled': true }],
+    [{ top_n_size: '11' }, { 'search.insights.top_queries.latency.top_n_size': '11' }],
+    [{ window_size: '2h' }, { 'search.insights.top_queries.latency.window_size': '2h' }],
+    [{ group_by: 'similarity' }, { 'search.insights.top_queries.grouping.group_by': 'similarity' }],
+    [
+      { delete_after_days: '30' },
+      { 'search.insights.top_queries.exporter.delete_after_days': '30' },
+    ],
+    [
+      { exporterType: 'local_index' },
+      { 'search.insights.top_queries.exporter.type': 'local_index' },
+    ],
+    [{ exporterType: 'none' }, { 'search.insights.top_queries.exporter.type': 'none' }],
+    [{ remote_enabled: false }, { 'search.insights.top_queries.exporter.remote.enabled': false }],
+    [
+      { remote_repository: 'repo' },
+      { 'search.insights.top_queries.exporter.remote.repository': 'repo' },
+    ],
+    [{ remote_path: 'path' }, { 'search.insights.top_queries.exporter.remote.path': 'path' }],
+    // A cleared path resets to the default path.
+    [{ remote_path: '' }, { 'search.insights.top_queries.exporter.remote.path': null }],
+  ])('writes %j as only its setting', async (sent, written) => {
+    const call = jest.fn().mockResolvedValue({ acknowledged: true });
+    await callRoute(route, createContext(call), false, { metric: 'latency', ...sent });
+
+    expect(writtenSettings(call)).toEqual(written);
+  });
+});
+
 describe('probe and helper route errors', () => {
   const unavailableBody = createErrorBody(
     'cluster_manager_not_discovered_exception',

@@ -5,10 +5,27 @@
 
 import { METRICS } from '../../support/constants';
 
+// Disables the metric and resets its Top N size and window size to the defaults. The page shows
+// the cluster's values once a metric is turned on, and earlier specs leave other values set.
+const resetTopQueries = (metric) => {
+  cy.request({
+    method: 'PUT',
+    url: `${Cypress.env('openSearchUrl')}/_cluster/settings`,
+    body: {
+      persistent: {
+        [`search.insights.top_queries.${metric}.enabled`]: false,
+        [`search.insights.top_queries.${metric}.top_n_size`]: null,
+        [`search.insights.top_queries.${metric}.window_size`]: null,
+      },
+    },
+    failOnStatusCode: false,
+  });
+};
+
 const clearAll = () => {
-  cy.disableTopQueries(METRICS.LATENCY);
-  cy.disableTopQueries(METRICS.CPU);
-  cy.disableTopQueries(METRICS.MEMORY);
+  resetTopQueries(METRICS.LATENCY);
+  resetTopQueries(METRICS.CPU);
+  resetTopQueries(METRICS.MEMORY);
 };
 
 const toggleMetricEnabled = async () => {

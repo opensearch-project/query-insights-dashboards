@@ -115,6 +115,7 @@ interface RenderConfigurationOptions {
   dataSource?: typeof mockDataSourceContext.dataSource;
   latencySettings?: typeof defaultLatencySettings;
   remoteSettings?: typeof remoteExporterSettings;
+  remoteExporterSupported?: boolean;
 }
 
 const getConfigurationView = ({
@@ -123,6 +124,7 @@ const getConfigurationView = ({
   dataSource = mockDataSourceContext.dataSource,
   latencySettings = defaultLatencySettings,
   remoteSettings = remoteExporterSettings,
+  remoteExporterSupported,
 }: RenderConfigurationOptions = {}) => (
   <MemoryRouter initialEntries={['/configuration']}>
     <DataSourceContext.Provider value={{ ...mockDataSourceContext, dataSource }}>
@@ -135,6 +137,7 @@ const getConfigurationView = ({
         configurationLoadState={configurationLoadState}
         dataRetentionSettings={dataRetentionSettings}
         remoteExporterSettings={remoteSettings}
+        remoteExporterSupported={remoteExporterSupported}
         core={mockCoreStart}
         onDataSourceChange={mockOnDataSourceChange}
         depsStart={{ navigation: {} }}
@@ -179,6 +182,21 @@ describe('Configuration Component', () => {
   it('renders with default settings', () => {
     const { container } = renderConfiguration();
     expect(container).toMatchSnapshot('should match default settings snapshot');
+  });
+
+  it('hides the remote exporter section and skips its requests on a cluster without it', async () => {
+    renderConfiguration({ remoteExporterSupported: false });
+
+    expect(screen.getByText('Top n queries monitoring configuration settings')).toBeInTheDocument();
+    expect(screen.queryByText('Remote repository exporter settings')).not.toBeInTheDocument();
+    expect(screen.queryByText('Statuses for remote exporter')).not.toBeInTheDocument();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockCoreStart.http.get).not.toHaveBeenCalledWith(
+      '/api/snapshot/repositories',
+      expect.anything()
+    );
   });
 
   // The following tests test the interactions on the frontend with Mocks.
@@ -317,6 +335,23 @@ describe('Configuration Component', () => {
 
     await waitFor(() => expect(addDanger).toHaveBeenCalledWith(saveDeniedToast));
     expect(getTopNSizeConfiguration()[0]).toHaveValue(7);
+  });
+
+  it('shows the saved settings after its own save, including one it held from before an earlier save', async () => {
+    const { rerender } = renderConfiguration();
+    fireEvent.change(document.querySelector('select#minutes')!, { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(addSuccess).toHaveBeenCalledWith('Saved Query Insights settings.'));
+
+    // The page now has this save's window and, from an earlier save, a Top N size of 7.
+    rerender(
+      getConfigurationView({
+        latencySettings: { ...defaultLatencySettings, currTopN: '7', currWindowSize: '5' },
+      })
+    );
+
+    expect(getTopNSizeConfiguration()[0]).toHaveValue(7);
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
   });
 
   it('preserves an unsaved draft when persisted settings change', () => {

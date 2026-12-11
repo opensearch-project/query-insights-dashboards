@@ -207,6 +207,27 @@ const TopNQueries = ({
     repository: DEFAULT_REMOTE_EXPORTER_REPOSITORY,
     path: DEFAULT_REMOTE_EXPORTER_PATH,
   });
+  // Clusters older than the remote repository exporter do not have its settings.
+  const [remoteExporterSupported, setRemoteExporterSupported] = useState(true);
+
+  // The settings as last loaded or saved. The save path sends only what differs from them, and it
+  // reads them through this ref because retrieveConfigInfo is memoized.
+  const savedSettingsRef = useRef({
+    latency: latencySettings,
+    cpu: cpuSettings,
+    memory: memorySettings,
+    groupBy: groupBySettings,
+    dataRetention: dataRetentionSettings,
+    remoteExporter: remoteExporterSettings,
+  });
+  savedSettingsRef.current = {
+    latency: latencySettings,
+    cpu: cpuSettings,
+    memory: memorySettings,
+    groupBy: groupBySettings,
+    dataRetention: dataRetentionSettings,
+    remoteExporter: remoteExporterSettings,
+  };
 
   const setMetricSettings = (metricType: string, updates: Partial<MetricSettings>) => {
     switch (metricType) {
@@ -487,19 +508,14 @@ const TopNQueries = ({
             },
           ];
 
+          // Read the size and window of a disabled metric too. Turning it on sends only enabled,
+          // so the form must show the values the cluster keeps for it.
           const metricUpdates = metrics.map(({ metricType, metricSetting }) => {
-            if (metricSetting?.enabled === 'false') {
-              return {
-                metricType,
-                updates: { isEnabled: false },
-              };
-            }
-
             const [time, timeUnits] = getTimeAndUnitFromString(metricSetting.window_size);
             return {
               metricType,
               updates: {
-                isEnabled: true,
+                isEnabled: metricSetting.enabled !== 'false',
                 currTopN: metricSetting.top_n_size ?? DEFAULT_TOP_N_SIZE,
                 currWindowSize: time,
                 currTimeUnit: timeUnits,
@@ -542,6 +558,17 @@ const TopNQueries = ({
             transientSettings?.exporter?.remote?.path,
             DEFAULT_REMOTE_EXPORTER_PATH
           );
+          // The settings are read with include_defaults, so a cluster that has the remote exporter
+          // lists its settings even when none of them is set. Without defaults in the response,
+          // keep the section rather than hide it on a guess.
+          const defaultSettings = resp?.response?.defaults;
+          const isRemoteExporterSupported =
+            defaultSettings === undefined ||
+            [
+              persistentSettings,
+              transientSettings,
+              defaultSettings?.search?.insights?.top_queries,
+            ].some((settings) => settings?.exporter?.remote !== undefined);
 
           if (requestId !== latestConfigRequestId.current) {
             return;
@@ -558,6 +585,7 @@ const TopNQueries = ({
             repository: remoteRepository,
             path: remotePath,
           });
+          setRemoteExporterSupported(isRemoteExporterSupported);
           setConfigurationLoadState('ready');
           return enabledMetrics;
         } catch (error) {
@@ -581,22 +609,55 @@ const TopNQueries = ({
         const requestDataSourceId = getDataSourceFromUrl().id;
         const requestDataSourceKey = requestDataSourceId ?? '';
         const requestDataSourceChangeId = latestDataSourceChangeId.current;
+        // Send only the settings that differ from the saved ones. A cluster rejects the whole
+        // update when one key is unknown to it, so an untouched setting, such as the remote
+        // exporter on a cluster that does not have it, must not block saving the others.
+        const saved = savedSettingsRef.current;
+        const savedMetric =
+          metric === MetricType.LATENCY
+            ? saved.latency
+            : metric === MetricType.CPU
+              ? saved.cpu
+              : metric === MetricType.MEMORY
+                ? saved.memory
+                : undefined;
         const queryParams: Record<string, any> = {
           metric,
-          enabled,
-          top_n_size: newTopN,
-          exporterType: newExporterType,
-          group_by: newGroupBy,
-          delete_after_days: newDeleteAfterDays,
-          remote_enabled: newRemoteEnabled,
-          remote_repository: newRemoteRepository,
-          remote_path: newRemotePath,
           dataSourceId: requestDataSourceId,
         };
+        if (enabled !== savedMetric?.isEnabled) {
+          queryParams.enabled = enabled;
+        }
+        if (newTopN !== savedMetric?.currTopN) {
+          queryParams.top_n_size = newTopN;
+        }
         const normalizedTimeUnit =
           newTimeUnit === 'MINUTES' ? 'm' : newTimeUnit === 'HOURS' ? 'h' : newTimeUnit;
-        if (newWindowSize && normalizedTimeUnit) {
+        if (
+          newWindowSize &&
+          normalizedTimeUnit &&
+          (newWindowSize !== savedMetric?.currWindowSize ||
+            newTimeUnit !== savedMetric?.currTimeUnit)
+        ) {
           queryParams.window_size = `${newWindowSize}${normalizedTimeUnit}`;
+        }
+        if (newGroupBy !== saved.groupBy.groupBy) {
+          queryParams.group_by = newGroupBy;
+        }
+        if (newExporterType !== saved.dataRetention.exporterType) {
+          queryParams.exporterType = newExporterType;
+        }
+        if (newDeleteAfterDays !== saved.dataRetention.deleteAfterDays) {
+          queryParams.delete_after_days = newDeleteAfterDays;
+        }
+        if (newRemoteEnabled !== saved.remoteExporter.enabled) {
+          queryParams.remote_enabled = newRemoteEnabled;
+        }
+        if (newRemoteRepository !== saved.remoteExporter.repository) {
+          queryParams.remote_repository = newRemoteRepository;
+        }
+        if (newRemotePath !== saved.remoteExporter.path) {
+          queryParams.remote_path = newRemotePath;
         }
 
         const previousSave =
@@ -633,32 +694,49 @@ const TopNQueries = ({
             }
 
             latestConfigRequestId.current += 1;
+            // Apply only what this save wrote. A save that waited behind another one can carry
+            // values from before that save finished for the settings it did not change, and
+            // those must not replace what the earlier save wrote.
+            const sent = (key: string) => key in queryParams;
             if (
-              metric === MetricType.LATENCY ||
-              metric === MetricType.CPU ||
-              metric === MetricType.MEMORY
+              sent('enabled') &&
+              (metric === MetricType.LATENCY ||
+                metric === MetricType.CPU ||
+                metric === MetricType.MEMORY)
             ) {
               enabledMetricsRef.current = {
                 ...enabledMetricsRef.current,
                 [metric]: enabled,
               };
             }
-            setMetricSettings(metric, {
-              isEnabled: enabled,
-              currTopN: newTopN,
-              currWindowSize: newWindowSize,
-              currTimeUnit: newTimeUnit,
-            });
-            setGroupBySettings({ groupBy: newGroupBy });
-            setDataRetentionSettings({
-              deleteAfterDays: newDeleteAfterDays,
-              exporterType: newExporterType,
-            });
-            setRemoteExporterSettings({
-              enabled: newRemoteEnabled,
-              repository: newRemoteRepository,
-              path: newRemotePath,
-            });
+            if (sent('enabled') || sent('top_n_size') || sent('window_size')) {
+              setMetricSettings(metric, {
+                ...(sent('enabled') && { isEnabled: enabled }),
+                ...(sent('top_n_size') && { currTopN: newTopN }),
+                ...(sent('window_size') && {
+                  currWindowSize: newWindowSize,
+                  currTimeUnit: newTimeUnit,
+                }),
+              });
+            }
+            if (sent('group_by')) {
+              setGroupBySettings({ groupBy: newGroupBy });
+            }
+            if (sent('delete_after_days') || sent('exporterType')) {
+              setDataRetentionSettings((prev) => ({
+                ...prev,
+                ...(sent('delete_after_days') && { deleteAfterDays: newDeleteAfterDays }),
+                ...(sent('exporterType') && { exporterType: newExporterType }),
+              }));
+            }
+            if (sent('remote_enabled') || sent('remote_repository') || sent('remote_path')) {
+              setRemoteExporterSettings((prev) => ({
+                ...prev,
+                ...(sent('remote_enabled') && { enabled: newRemoteEnabled }),
+                ...(sent('remote_repository') && { repository: newRemoteRepository }),
+                ...(sent('remote_path') && { path: newRemotePath }),
+              }));
+            }
             setConfigurationLoadState('ready');
             // Saved settings can change which queries are listed, so fetch them once more.
             void retrieveQueries(timeRangeRef.current.start, timeRangeRef.current.end);
@@ -852,6 +930,7 @@ const TopNQueries = ({
               groupBySettings={groupBySettings}
               dataRetentionSettings={dataRetentionSettings}
               remoteExporterSettings={remoteExporterSettings}
+              remoteExporterSupported={remoteExporterSupported}
               configInfo={retrieveConfigInfo}
               onDataSourceChange={onDataSourceChange}
               configurationLoadState={configurationLoadState}
