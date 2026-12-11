@@ -438,20 +438,10 @@ export function defineRoutes(router: IRouter, dataSourceEnabled: boolean, logger
         if (!dataSourceEnabled || !dataSourceId) {
           const client =
             context.queryInsights_plugin.queryInsightsClient.asScoped(request).callAsCurrentUser;
-          res = hasGroup
-            ? await client('queryInsights.getLiveQueriesWLMGroup', {
-                wlmGroupId: wlmGroup,
-                ...params,
-              })
-            : await client('queryInsights.getLiveQueries', params);
+          res = await client('queryInsights.getLiveQueries', params);
         } else {
           const client = context.dataSource.opensearch.legacy.getClient(dataSourceId);
-          res = hasGroup
-            ? await client.callAPI('queryInsights.getLiveQueriesWLMGroup', {
-                wlmGroupId: wlmGroup,
-                ...params,
-              })
-            : await client.callAPI('queryInsights.getLiveQueries', params);
+          res = await client.callAPI('queryInsights.getLiveQueries', params);
         }
 
         if (!res) {

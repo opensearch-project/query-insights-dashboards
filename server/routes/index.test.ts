@@ -3,10 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createServer, Server } from 'http';
+import { AddressInfo } from 'net';
 import { ApiResponse, errors } from '@opensearch-project/opensearch';
-import { errors as LegacyErrors } from 'elasticsearch';
+import { Client as LegacyClient, errors as LegacyErrors } from 'elasticsearch';
 import { IRouter, Logger } from '../../../../src/core/server';
 import { createDataSourceError } from '../../../../src/plugins/data_source/server/lib/error';
+import { QueryInsightsPlugin } from '../clusters/queryInsightsPlugin';
 import {
   QUERY_INSIGHTS_ACCESS_DENIED_TITLE,
   QUERY_INSIGHTS_CANCEL_DENIED_MESSAGE,
@@ -617,4 +620,71 @@ describe('top queries routes', () => {
       expect.objectContaining({ from: 'a', to: 'b', verbose: true })
     );
   });
+});
+
+describe('GET /api/live_queries request to OpenSearch', () => {
+  // The group comes from the page URL, so it can hold any character.
+  const wlmGroupId = 'search group & co?/#1+=%';
+  // The URL of each request, as OpenSearch receives it.
+  const requestUrls: string[] = [];
+  let server: Server;
+  let client: any;
+
+  beforeAll(async () => {
+    server = createServer((req, res) => {
+      requestUrls.push(req.url ?? '');
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ live_queries: [] }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    // The legacy client the local and data source paths use, with this plugin's actions.
+    client = new LegacyClient({
+      host: `http://127.0.0.1:${port}`,
+      plugins: [QueryInsightsPlugin],
+      keepAlive: false,
+    });
+  });
+
+  afterAll(async () => {
+    client.close();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  beforeEach(() => {
+    requestUrls.length = 0;
+  });
+
+  // Calls an action by its name, as both legacy clients do.
+  const callAPI = (endpoint: string, params: Record<string, unknown>) => {
+    const [namespace, action] = endpoint.split('.');
+    return client[namespace][action](params);
+  };
+
+  it.each([
+    ['the local cluster', false, {}],
+    ['a data source', true, { dataSourceId }],
+  ])(
+    'sends the workload group as its own parameter to %s',
+    async (_target, dataSourceEnabled, query) => {
+      const context = createContext(jest.fn(callAPI), jest.fn(callAPI));
+      const response = await callRoute('GET /api/live_queries', context, dataSourceEnabled, {
+        ...query,
+        wlmGroupId,
+        use_finished_cache: true,
+      });
+
+      expect(requestUrls).toHaveLength(1);
+      const url = new URL(requestUrls[0], 'http://127.0.0.1');
+      expect(url.pathname).toBe('/_insights/live_queries');
+      expect([...url.searchParams.entries()].sort()).toEqual([
+        ['use_finished_cache', 'true'],
+        ['verbose', 'true'],
+        ['wlmGroupId', wlmGroupId],
+      ]);
+      expect(response.ok).toHaveBeenCalledWith({
+        body: { ok: true, response: { live_queries: [] } },
+      });
+    }
+  );
 });

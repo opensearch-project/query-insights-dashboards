@@ -7,7 +7,7 @@ import React from 'react';
 import { waitFor, render, screen, fireEvent, within, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import QueryInsights from './QueryInsights';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route } from 'react-router-dom';
 import stubTopQueries from '../../../cypress/fixtures/stub_top_queries.json';
 import { DataSourceContext } from '../TopNQueries/TopNQueries';
 import { getSecurityPluginStatus } from '../../utils/datasource-utils';
@@ -114,12 +114,21 @@ const clickTypeOption = async (label: 'group' | 'query') => {
   fireEvent.click(btn);
 };
 
+// The query string of the route, as the page last left it.
+const routerLocation = { search: '' };
+
 const renderQueryInsights = (
   initialEntries = ['/'],
   { queries = sampleQueries, accessDenied = false, depsStart = {} as any } = {}
 ) =>
   render(
     <MemoryRouter initialEntries={initialEntries}>
+      <Route
+        render={({ location }) => {
+          routerLocation.search = location.search;
+          return null;
+        }}
+      />
       <DataSourceContext.Provider value={mockDataSourceContext}>
         <QueryInsights
           queries={queries}
@@ -219,6 +228,15 @@ describe('QueryInsights Component', () => {
 
       const searchBox = screen.getByPlaceholderText('e.g. latency >= 100 AND type = query');
       expect(searchBox).toHaveValue('wlm_group_id = ml-training');
+    });
+
+    it('removes only wlmGroupId from the URL after reading it', () => {
+      // The View links of the WLM page name the data source too.
+      renderQueryInsights(['/queryInsights?wlmGroupId=analytics-workload&dataSourceId=source-a']);
+
+      const searchBox = screen.getByPlaceholderText('e.g. latency >= 100 AND type = query');
+      expect(searchBox).toHaveValue('wlm_group_id = analytics-workload');
+      expect(routerLocation.search).toBe('?dataSourceId=source-a');
     });
   });
 

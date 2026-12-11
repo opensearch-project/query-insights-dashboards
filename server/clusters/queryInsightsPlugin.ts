@@ -179,20 +179,7 @@ export const QueryInsightsPlugin = function (Client, config, components) {
       params: {
         verbose: { type: 'boolean' },
         use_finished_cache: { type: 'boolean' },
-      },
-    },
-    method: 'GET',
-  });
-
-  queryInsights.getLiveQueriesWLMGroup = ca({
-    url: {
-      fmt: `/_insights/live_queries?wlmGroupId=<%=wlmGroupId%>`,
-      req: {
-        wlmGroupId: { type: 'string', required: true },
-      },
-      params: {
-        verbose: { type: 'boolean' },
-        use_finished_cache: { type: 'boolean' },
+        wlmGroupId: { type: 'string' },
       },
     },
     method: 'GET',
