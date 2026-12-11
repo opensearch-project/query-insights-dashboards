@@ -52,6 +52,23 @@ const small = record(1024, 120);
 const matches = (expression: string, query: SearchQueryRecord) =>
   evaluateExpression(query, parseExpression(expression), fieldMap);
 
+describe('parseExpression', () => {
+  it('drops one pair of quotes around a value', () => {
+    expect(parseExpression('search_type = "query then fetch"').conditions).toEqual([
+      { field: 'search_type', operator: '=', value: 'query then fetch' },
+    ]);
+    expect(parseExpression("index = 'logs-a, logs-b'").conditions[0].value).toBe('logs-a, logs-b');
+    expect(parseExpression('search_type="query then fetch"').conditions[0].value).toBe(
+      'query then fetch'
+    );
+  });
+
+  it('keeps quotes that do not wrap the whole value', () => {
+    expect(parseExpression('index = "logs').conditions[0].value).toBe('"logs');
+    expect(parseExpression('index = ""x""').conditions[0].value).toBe('"x"');
+  });
+});
+
 describe('evaluateExpression', () => {
   describe('a number field that reads units', () => {
     it('compares a value with a unit as bytes', () => {
@@ -117,5 +134,64 @@ describe('DynamicSearchBar suggestions', () => {
 
     expect(screen.queryByText('AND')).not.toBeInTheDocument();
     expect(screen.getByText('1024')).toBeInTheDocument();
+  });
+});
+
+describe('DynamicSearchBar picked values', () => {
+  const OPAQUE_FIELDS: FieldDef[] = [
+    {
+      label: 'X-Opaque-Id',
+      key: 'opaque_id',
+      accessor: (q) => (q as unknown as { opaque_id?: string }).opaque_id,
+      type: 'string',
+    },
+  ];
+  const opaqueMap = new Map(OPAQUE_FIELDS.map((f) => [f.key, f]));
+  const quoted = { opaque_id: '"nightly-job"' } as unknown as SearchQueryRecord;
+  const plain = { opaque_id: 'nightly-job' } as unknown as SearchQueryRecord;
+
+  const SearchBar = () => {
+    const [value, setValue] = useState('');
+    return (
+      <DynamicSearchBar
+        fields={OPAQUE_FIELDS}
+        queries={[quoted, plain]}
+        value={value}
+        onChange={setValue}
+      />
+    );
+  };
+
+  const pick = (label: string) => {
+    const option = screen
+      .getAllByRole('option')
+      .find((o) => o.querySelector('span')?.textContent === label) as HTMLElement;
+    expect(option).toBeTruthy();
+    fireEvent.mouseDown(option);
+  };
+
+  it('keeps the quotes that are part of a picked value', () => {
+    render(<SearchBar />);
+    const input = screen.getByLabelText('Dynamic search bar') as HTMLInputElement;
+
+    fireEvent.change(input, { target: { value: 'opaque_id = ' } });
+    pick('"nightly-job"');
+
+    expect(input.value).toBe('opaque_id = ""nightly-job"" ');
+    const parsed = parseExpression(input.value);
+    expect(parsed.conditions[0].value).toBe('"nightly-job"');
+    expect(evaluateExpression(quoted, parsed, opaqueMap)).toBe(true);
+    expect(evaluateExpression(plain, parsed, opaqueMap)).toBe(false);
+  });
+
+  it('leaves a picked value without spaces or quotes as it is', () => {
+    render(<SearchBar />);
+    const input = screen.getByLabelText('Dynamic search bar') as HTMLInputElement;
+
+    fireEvent.change(input, { target: { value: 'opaque_id = ' } });
+    pick('nightly-job');
+
+    expect(input.value).toBe('opaque_id = nightly-job ');
+    expect(evaluateExpression(plain, parseExpression(input.value), opaqueMap)).toBe(true);
   });
 });

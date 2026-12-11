@@ -488,7 +488,7 @@ describe('Task Detail Flyout', () => {
     // Task Summary panel
     cy.get('.euiFlyout').within(() => {
       cy.contains('Task Summary').should('exist');
-      cy.get('.euiBadge').contains('running').should('exist');
+      cy.get('.euiBadge').contains('Running').should('exist');
 
       // Running task should show Refresh and Kill Query
       cy.contains('Refresh').should('exist');
@@ -575,7 +575,7 @@ describe('Task Detail Flyout', () => {
       cy.contains('Kill Query').should('not.exist');
 
       // Status badge should be green (completed)
-      cy.get('.euiBadge').contains('completed').should('exist');
+      cy.get('.euiBadge').contains('Completed').should('exist');
 
       // Task Resource Usage with old format
       cy.contains('Task Resource Usage').should('exist');
@@ -635,13 +635,13 @@ describe('Task Detail Flyout', () => {
     // Cancelled task should show View Top N
     cy.contains('View Top N').should('be.visible');
 
-    // Should NOT show Kill Query
     cy.get('.euiFlyout').within(() => {
+      // Should NOT show Kill Query
       cy.contains('Kill Query').should('not.exist');
-    });
 
-    // Status badge should be danger (cancelled)
-    cy.get('.euiBadge').contains('cancelled').should('be.visible');
+      // Status badge should be danger (cancelled)
+      cy.get('.euiBadge').contains('Cancelled').should('be.visible');
+    });
   });
 
   it('closes flyout when close button is clicked', () => {
@@ -714,7 +714,7 @@ describe('Task Detail Flyout', () => {
     cy.wait('@getLiveQueries');
 
     // Finished query should show completed badge
-    cy.get('.euiBadge').contains('completed').should('exist');
+    cy.get('.euiBadge').contains('Completed').should('exist');
 
     // No cancel action for finished queries
     cy.contains('nodeA:5001')

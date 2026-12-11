@@ -66,6 +66,19 @@ export interface ParsedExpression {
   freeText: string;
 }
 
+// A value picked from the suggestions is wrapped in quotes when it has spaces, as in
+// search_type = "query then fetch". One pair of surrounding quotes is dropped before comparing.
+function stripQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    if ((first === '"' || first === "'") && trimmed[trimmed.length - 1] === first) {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
 export function parseExpression(input: string): ParsedExpression {
   const conditions: FilterCondition[] = [];
   const conjunctions: Array<'AND' | 'OR'> = [];
@@ -96,7 +109,7 @@ export function parseExpression(input: string): ParsedExpression {
       conditions.push({
         field: match[1].trim(),
         operator: match[2].toLowerCase(),
-        value: match[3].trim(),
+        value: stripQuotes(match[3]),
       });
     } else {
       // Try simple operator pattern (=, !=, etc. without space)
@@ -105,7 +118,7 @@ export function parseExpression(input: string): ParsedExpression {
         conditions.push({
           field: simpleMatch[1].trim(),
           operator: simpleMatch[2],
-          value: simpleMatch[3].trim(),
+          value: stripQuotes(simpleMatch[3]),
         });
       } else {
         freeTextParts.push(token);
@@ -484,8 +497,12 @@ export const DynamicSearchBar: React.FC<DynamicSearchBarProps> = ({
         break;
       }
       case 'value': {
-        // If value contains spaces, wrap in quotes
-        const val = selectedLabel.includes(' ') ? `"${selectedLabel}"` : selectedLabel;
+        // Wrap a value with spaces in quotes. A value that starts with a quote is wrapped too, so
+        // parseExpression drops only the added pair and keeps the value's own quotes.
+        const val =
+          selectedLabel.includes(' ') || /^["']/.test(selectedLabel)
+            ? `"${selectedLabel}"`
+            : selectedLabel;
         // Ensure space between operator and value
         newValue = newValue.endsWith(' ') ? newValue + val + ' ' : newValue + ' ' + val + ' ';
         break;

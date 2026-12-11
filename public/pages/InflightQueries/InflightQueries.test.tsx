@@ -1807,6 +1807,7 @@ describe('InflightQueries - additional coverage', () => {
         expect(badges.length).toBeGreaterThanOrEqual(3);
         expect(screen.getByText('Running')).toBeInTheDocument();
         expect(screen.getByText('Cancelled')).toBeInTheDocument();
+        expect(screen.getByText('Completed')).toBeInTheDocument();
       },
       { timeout: 5000 }
     );
@@ -2860,6 +2861,343 @@ describe('InflightQueries - Column Visibility Integration', () => {
   });
 });
 
+describe('InflightQueries - live and finished row normalization', () => {
+  const measurements = {
+    latency: { number: 1e9 },
+    cpu: { number: 0 },
+    memory: { number: 0 },
+  };
+
+  const renderPage = () => {
+    const core = makeCore();
+    return render(
+      withDataSource(
+        <InflightQueries
+          core={core}
+          depsStart={
+            { data: { dataSources: { get: jest.fn().mockReturnValue(core.http) } } } as any
+          }
+          params={{} as any}
+          dataSourceManagement={undefined}
+        />
+      )
+    );
+  };
+
+  const getMainTable = () => {
+    const tables = document.querySelectorAll('table');
+    return tables[tables.length - 1] as HTMLElement;
+  };
+
+  // Text of the cell under `columnName` in the row that contains `rowId`.
+  const getCell = (rowId: string, columnName: string) => {
+    const table = getMainTable();
+    const headers = Array.from(table.querySelectorAll('thead th'));
+    const columnIndex = headers.findIndex((th) => (th.textContent ?? '').trim() === columnName);
+    expect(columnIndex).toBeGreaterThanOrEqual(0);
+    const row = Array.from(table.querySelectorAll('tbody tr')).find((tr) =>
+      (tr.textContent ?? '').includes(rowId)
+    ) as HTMLElement;
+    expect(row).toBeTruthy();
+    return row.querySelectorAll('td')[columnIndex] as HTMLElement;
+  };
+
+  const getCellText = (rowId: string, columnName: string) =>
+    (getCell(rowId, columnName).querySelector('.euiTableCellContent')?.textContent ?? '').trim();
+
+  // The badge in the Status column; the Query source badge comes first in the row.
+  const getStatusBadge = (rowId: string) =>
+    getCell(rowId, 'Status').querySelector('.euiBadge') as HTMLElement;
+
+  it('formats index, search type, coordinator node and status the same way for both row types', async () => {
+    // Search type and Coordinator node are hidden by default. Show them so the
+    // normalized values can be checked for both row types.
+    localStorage.setItem(
+      'queryInsights_live_visibleColumns',
+      JSON.stringify({ search_type: true, coordinator_node: true })
+    );
+    mockLiveQueries({
+      ok: true,
+      response: {
+        live_queries: [
+          {
+            id: 'live-multi:1',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            description: 'indices[logs-a,logs-b], search_type[QUERY_THEN_FETCH]',
+            measurements,
+            is_cancelled: false,
+          },
+          {
+            id: 'live-empty:2',
+            timestamp: 1640995200000,
+            description: '',
+            measurements,
+            is_cancelled: false,
+          },
+        ],
+        finished_queries: [
+          {
+            id: 'finished-multi:3',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            status: 'completed',
+            indices: ['logs-a', 'logs-b'],
+            search_type: 'query_then_fetch',
+            measurements,
+            task_resource_usages: [],
+          },
+          {
+            id: 'finished-empty:4',
+            timestamp: 1640995200000,
+            status: 'completed',
+            measurements,
+            task_resource_usages: [],
+          },
+        ],
+      },
+    });
+    renderPage();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+
+    await waitFor(() => {
+      expect(getMainTable().querySelectorAll('tbody tr')).toHaveLength(4);
+    });
+
+    // Values that are present use one format.
+    ['live-multi:1', 'finished-multi:3'].forEach((id) => {
+      expect(getCellText(id, 'Index')).toBe('logs-a, logs-b');
+      expect(getCellText(id, 'Search type')).toBe('query then fetch');
+      expect(getCellText(id, 'Coordinator node')).toBe('node1');
+    });
+
+    // Missing values use one placeholder.
+    ['live-empty:2', 'finished-empty:4'].forEach((id) => {
+      expect(getCellText(id, 'Index')).toBe('-');
+      expect(getCellText(id, 'Search type')).toBe('-');
+      expect(getCellText(id, 'Coordinator node')).toBe('-');
+    });
+
+    // Status labels use one casing.
+    expect(getCellText('live-multi:1', 'Status')).toBe('Running');
+    expect(getCellText('finished-multi:3', 'Status')).toBe('Completed');
+  });
+
+  it('shows a danger badge for failed and cancelled finished queries', async () => {
+    mockLiveQueries({
+      ok: true,
+      response: {
+        live_queries: [],
+        finished_queries: [
+          {
+            id: 'finished-completed:1',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            status: 'completed',
+            failed: false,
+            is_cancelled: false,
+            measurements,
+            task_resource_usages: [],
+          },
+          {
+            id: 'finished-failed:2',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            status: 'failed',
+            is_cancelled: false,
+            measurements,
+            task_resource_usages: [],
+          },
+          {
+            id: 'finished-cancelled:3',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            status: 'cancelled',
+            failed: false,
+            is_cancelled: true,
+            measurements,
+            task_resource_usages: [],
+          },
+        ],
+      },
+    });
+    renderPage();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+
+    await waitFor(() => {
+      expect(getMainTable().querySelectorAll('tbody tr')).toHaveLength(3);
+    });
+
+    const completed = getStatusBadge('finished-completed:1');
+    const failed = getStatusBadge('finished-failed:2');
+    const cancelled = getStatusBadge('finished-cancelled:3');
+
+    expect(completed).toHaveTextContent('Completed');
+    expect(failed).toHaveTextContent('Failed');
+    expect(cancelled).toHaveTextContent('Cancelled');
+
+    // Failed and cancelled share the danger color; completed uses the success color.
+    expect(failed.style.backgroundColor).not.toBe('');
+    expect(failed.style.backgroundColor).toBe(cancelled.style.backgroundColor);
+    expect(completed.style.backgroundColor).not.toBe(failed.style.backgroundColor);
+  });
+
+  it('counts completions, cancellations and failures from the finished statuses', async () => {
+    mockLiveQueries({
+      ok: true,
+      response: {
+        live_queries: [
+          {
+            id: 'live-running:1',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            description: 'indices[logs], search_type[QUERY_THEN_FETCH]',
+            measurements,
+            is_cancelled: false,
+          },
+          {
+            id: 'live-cancelled:2',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            description: 'indices[logs], search_type[QUERY_THEN_FETCH]',
+            measurements,
+            is_cancelled: true,
+          },
+        ],
+        finished_queries: [
+          { id: 'finished-completed:3', node_id: 'node1', status: 'completed', measurements },
+          // Status is compared case-insensitively.
+          { id: 'finished-completed:4', node_id: 'node1', status: 'COMPLETED', measurements },
+          // Without a status, the failed flag decides.
+          { id: 'finished-failed:5', node_id: 'node1', failed: true, measurements },
+          { id: 'finished-failed:6', node_id: 'node1', status: 'Failed', measurements },
+          { id: 'finished-cancelled:7', node_id: 'node1', status: 'cancelled', measurements },
+          { id: 'finished-default:8', node_id: 'node1', measurements },
+        ].map((q) => ({ timestamp: 1640995200000, task_resource_usages: [], ...q })),
+      },
+    });
+    renderPage();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+
+    await waitFor(() => {
+      expect(getMainTable().querySelectorAll('tbody tr')).toHaveLength(8);
+    });
+
+    const countOf = (label: string) =>
+      screen.getByText(label).closest('.euiPanel')?.querySelector('h2')?.textContent;
+
+    expect(countOf('Total completions')).toBe('3');
+    // The cancelled finished query plus the cancelled live one.
+    expect(countOf('Total cancellations')).toBe('2');
+    expect(countOf('Total failures')).toBe('2');
+  });
+
+  it('matches a search type or index picked with spaces from the search bar', async () => {
+    localStorage.setItem(
+      'queryInsights_live_visibleColumns',
+      JSON.stringify({ search_type: true })
+    );
+    mockLiveQueries({
+      ok: true,
+      response: {
+        live_queries: [
+          {
+            id: 'live-qtf:1',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            description: 'indices[logs-a,logs-b], search_type[QUERY_THEN_FETCH]',
+            measurements,
+            is_cancelled: false,
+          },
+          {
+            id: 'live-dfs:2',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            description: 'indices[logs-c], search_type[DFS_QUERY_THEN_FETCH]',
+            measurements,
+            is_cancelled: false,
+          },
+        ],
+      },
+    });
+    renderPage();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+
+    await waitFor(() => {
+      expect(getMainTable().querySelectorAll('tbody tr')).toHaveLength(2);
+    });
+
+    // Picking a suggested value with spaces puts it in the search bar in quotes.
+    const searchBar = screen.getByLabelText('Dynamic search bar') as HTMLInputElement;
+    for (const [field, value] of [
+      ['search_type', 'query then fetch'],
+      ['index', 'logs-a, logs-b'],
+    ]) {
+      await act(async () => {
+        fireEvent.change(searchBar, { target: { value: '' } });
+        fireEvent.change(searchBar, { target: { value: `${field} = ` } });
+      });
+      const option = screen
+        .getAllByRole('option')
+        .find((o) => o.querySelector('span')?.textContent === value) as HTMLElement;
+      expect(option).toBeTruthy();
+      await act(async () => {
+        fireEvent.mouseDown(option);
+      });
+      expect(searchBar.value).toBe(`${field} = "${value}" `);
+
+      await waitFor(() => {
+        const rows = getMainTable().querySelectorAll('tbody tr');
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toHaveTextContent('live-qtf:1');
+      });
+    }
+  });
+
+  it('leaves searches over all indices out of the index chart', async () => {
+    mockLiveQueries({
+      ok: true,
+      response: {
+        live_queries: [
+          {
+            id: 'live-all-indices:1',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            // GET /_search names no index.
+            description: 'indices[], search_type[QUERY_THEN_FETCH]',
+            measurements,
+            is_cancelled: false,
+          },
+        ],
+      },
+    });
+    renderPage();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+
+    await waitFor(() => {
+      expect(getMainTable().querySelectorAll('tbody tr')).toHaveLength(1);
+    });
+
+    expect(getCellText('live-all-indices:1', 'Index')).toBe('-');
+    expect(screen.getByText('No index data to display')).toBeInTheDocument();
+  });
+});
+
 describe('InflightQueries - PPL queries', () => {
   // Live Queries responses captured from a cluster running a PPL join beside a DSL search: one while
   // the join had a search running, one while it was between searches.
@@ -3004,8 +3342,8 @@ describe('InflightQueries - PPL queries', () => {
     }
     await renderPage(payload);
 
-    expect(within(rowOf(PPL_ID)).getByText('logs,metrics')).toBeInTheDocument();
-    expect(within(rowOf(dslId)).getByText('logs,metrics')).toBeInTheDocument();
+    expect(within(rowOf(PPL_ID)).getByText('logs, metrics')).toBeInTheDocument();
+    expect(within(rowOf(dslId)).getByText('logs, metrics')).toBeInTheDocument();
   });
   // The PPL or DSL badge by a flyout's title.
   const querySourceBadgeOf = (title: HTMLElement) =>
@@ -3048,6 +3386,26 @@ describe('InflightQueries - PPL queries', () => {
     const code = (title.closest('.euiFlyout') as HTMLElement).querySelector('.euiCodeBlock__code');
     expect(code?.textContent).toBe(PPL_TEXT);
     expect(flyout.getByText('Kill Query')).toBeInTheDocument();
+  });
+
+  it("lists a running PPL query's search indices the way Task Summary does", async () => {
+    const payload = JSON.parse(JSON.stringify(stubLiveQueriesPpl.running_search));
+    for (const q of payload.response.live_queries) {
+      for (const task of q.shard_tasks || []) {
+        if (task.description) {
+          task.description = task.description.replace('indices[qibig]', 'indices[logs,metrics]');
+        }
+      }
+    }
+    await renderPage(payload);
+
+    within(rowOf(PPL_ID)).getByText(PPL_ID).click();
+
+    const title = await screen.findByText(`Task ID - ${PPL_ID}`);
+    const flyout = within(title.closest('.euiFlyout') as HTMLElement);
+    const searches = tableUnder(flyout.getByText('Child Search Tasks'));
+    expect(searches.getByText('logs, metrics')).toBeInTheDocument();
+    expect(searches.queryByText('logs,metrics')).not.toBeInTheDocument();
   });
 
   it('lists only shard tasks in the flyout of a DSL search', async () => {
@@ -3204,7 +3562,7 @@ describe('InflightQueries - PPL queries', () => {
     expect(flyout.getByText('7')).toBeInTheDocument();
   });
 
-  it("shows N/A as a finished PPL query's search type, as while it ran", async () => {
+  it('shows no search type for a finished PPL query, as while it ran', async () => {
     // Search type is hidden by default.
     localStorage.setItem(
       'queryInsights_live_visibleColumns',
@@ -3220,12 +3578,12 @@ describe('InflightQueries - PPL queries', () => {
 
     // The entry carries the search type Query Insights records for a PPL query, its searches'.
     await renderPage(withFinishedPpl(undefined, { search_type: 'query_then_fetch' }));
-    expect(searchTypeOf(PPL_ID)).toBe('N/A');
-    expect(searchTypeOf(FINISHED_ID)).toBe('N/A');
+    expect(searchTypeOf(PPL_ID)).toBe('-');
+    expect(searchTypeOf(FINISHED_ID)).toBe('-');
     cleanup();
 
     await renderPage(withFinishedSearch({ search_type: 'query_then_fetch' }));
-    expect(searchTypeOf(SEARCH_ID)).toBe('query_then_fetch');
+    expect(searchTypeOf(SEARCH_ID)).toBe('query then fetch');
   });
 
   it('reads no index from a cut query text when the entry names them', async () => {
@@ -3395,7 +3753,7 @@ describe('InflightQueries - PPL queries', () => {
       await jest.advanceTimersByTimeAsync(100);
     });
 
-    await waitFor(() => expect(flyout.getByText('cancelled')).toBeInTheDocument());
+    await waitFor(() => expect(flyout.getByText('Cancelled')).toBeInTheDocument());
     expect(flyout.queryByText(/This query has finished/)).not.toBeInTheDocument();
     // The searches it has finished so far, and the one it still runs.
     expect(finishedSearchesOf(title).getByText('604')).toBeInTheDocument();
@@ -3653,6 +4011,60 @@ describe('InflightQueries - table sorting', () => {
       expect(getRowIds(statusIds)).toEqual(['task-a:1', 'task-b:2', 'task-f:4', 'task-c:3']);
     });
     expect(getHeaderCell('Status')).toHaveAttribute('aria-sort', 'descending');
+  });
+
+  it('keeps missing index, search type and coordinator node values last in both directions', async () => {
+    // Search type and Coordinator node are hidden by default. Show them so their
+    // placeholder sort order can be checked.
+    localStorage.setItem(
+      'queryInsights_live_visibleColumns',
+      JSON.stringify({ search_type: true, coordinator_node: true })
+    );
+    const withoutDetails = {
+      ...makeQuery('task-d:4', 2, 1e6, 1024),
+      node_id: '',
+      description: '',
+    };
+    const otherIndex = {
+      ...makeQuery('task-e:5', 3, 1e6, 1024),
+      node_id: 'nodeBeta',
+      description: 'indices[logs-2024] search_type[dfs_query_then_fetch]',
+    };
+    mockLiveQueries(payload([makeQuery('task-a:1', 5, 3e6, 2048), withoutDetails, otherIndex]));
+    renderPage();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+
+    const sortIds = ['task-a:1', 'task-d:4', 'task-e:5'];
+    await waitFor(() => {
+      expect(getRowIds(sortIds)).toHaveLength(3);
+    });
+
+    const cases: Array<[string, string[], string[]]> = [
+      ['Index', ['task-e:5', 'task-a:1', 'task-d:4'], ['task-a:1', 'task-e:5', 'task-d:4']],
+      ['Search type', ['task-e:5', 'task-a:1', 'task-d:4'], ['task-a:1', 'task-e:5', 'task-d:4']],
+      [
+        'Coordinator node',
+        ['task-a:1', 'task-e:5', 'task-d:4'],
+        ['task-e:5', 'task-a:1', 'task-d:4'],
+      ],
+    ];
+
+    for (const [column, ascending, descending] of cases) {
+      await clickHeader(column);
+      await waitFor(() => {
+        expect(getRowIds(sortIds)).toEqual(ascending);
+      });
+      expect(getHeaderCell(column)).toHaveAttribute('aria-sort', 'ascending');
+
+      await clickHeader(column);
+      await waitFor(() => {
+        expect(getRowIds(sortIds)).toEqual(descending);
+      });
+      expect(getHeaderCell(column)).toHaveAttribute('aria-sort', 'descending');
+    }
   });
 
   it('switches the default sort to ascending instead of clearing it', async () => {

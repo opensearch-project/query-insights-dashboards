@@ -22,6 +22,19 @@ export const QUERY_SOURCE_BADGE_COLORS: Record<string, string> = {
   DSL: 'hollow',
 };
 
+/** Placeholder for a missing value in the Live Queries table and flyout (matches Username). */
+export const EMPTY_VALUE = '-';
+
+/**
+ * Indices as the Live Queries table and flyout show them, "a, b". A task description lists them
+ * as "a,b"; a finished query's record has an array.
+ */
+export const formatIndices = (indices?: string | string[]): string => {
+  const list = Array.isArray(indices) ? indices : (indices ?? '').split(',');
+  const names = list.map((name) => String(name).trim()).filter((name) => name !== '');
+  return names.length > 0 ? names.join(', ') : EMPTY_VALUE;
+};
+
 // The SQL plugin describes a PPL task as "PPL: <query>", or "PPL [queryId=<id>]: <query>".
 // The id can contain "]", so the prefix ends at the first "]: ".
 const PPL_DESCRIPTION_PREFIX = /^PPL(?: \[queryId=.*?\])?: /;

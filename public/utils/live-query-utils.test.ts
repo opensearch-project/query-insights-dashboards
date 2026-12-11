@@ -7,6 +7,7 @@ import {
   PPL_ACTION,
   SEARCH_ACTION,
   finishedPplIndices,
+  formatIndices,
   liveQuerySource,
   pplIndices,
   pplQueryText,
@@ -14,6 +15,20 @@ import {
 } from './live-query-utils';
 
 const search = (description: string) => ({ action: SEARCH_ACTION, description });
+
+describe('formatIndices', () => {
+  it('joins indices with a comma and a space', () => {
+    expect(formatIndices('logs,metrics')).toBe('logs, metrics');
+    expect(formatIndices(' logs , metrics ,')).toBe('logs, metrics');
+    expect(formatIndices(['logs', 'metrics'])).toBe('logs, metrics');
+  });
+
+  it('shows a placeholder when there is no index', () => {
+    expect(formatIndices(undefined)).toBe('-');
+    expect(formatIndices('')).toBe('-');
+    expect(formatIndices([])).toBe('-');
+  });
+});
 
 describe('liveQuerySource', () => {
   it('is PPL only for a PPL task', () => {
