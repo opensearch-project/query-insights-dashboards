@@ -76,20 +76,21 @@ describe('Inflight Queries Dashboard - WLM Enabled', () => {
   });
 
   it('filters by WLM group using structured expression', () => {
-    cy.get('[aria-label="Dynamic search bar"]')
-      .clear()
-      .type('wlm_group = ANALYTICS_WORKLOAD_GROUP');
+    // The filter matches the group name, so wait for the names to load.
+    cy.contains('table tbody button', 'Analytics Team').should('exist');
+    cy.get('[aria-label="Dynamic search bar"]').clear().type('wlm_group = Analytics Team');
     cy.get('tbody tr').each(($row) => {
-      cy.wrap($row).should('contain.text', 'ANALYTICS_WORKLOAD_GROUP');
+      cy.wrap($row).should('contain.text', 'Analytics Team');
     });
   });
 
   it('WLM group column links navigate to WLM details', () => {
     // Rows are sorted by time elapsed by default, so do not depend on the first row.
+    // A group with a name shows it, and a group without one shows its id.
     cy.get('table tbody').within(() => {
-      cy.get('button')
-        .contains(/ANALYTICS_WORKLOAD_GROUP|SEARCH_WORKLOAD_GROUP/)
-        .should('exist');
+      cy.contains('button', 'Analytics Team').should('exist');
+      cy.contains('button', 'DEFAULT_QUERY_GROUP').should('exist');
+      cy.contains('button', 'ANALYTICS_WORKLOAD_GROUP').should('not.exist');
     });
   });
 

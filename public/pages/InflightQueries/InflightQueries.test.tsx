@@ -6,7 +6,7 @@
 import React from 'react';
 import { CoreStart } from 'opensearch-dashboards/public';
 import { render, screen, waitFor, act, cleanup, fireEvent, within } from '@testing-library/react';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, useLocation } from 'react-router-dom';
 import { DataSourceContext } from '../TopNQueries/TopNQueries';
 import { InflightQueries } from './InflightQueries';
 import { retrieveLiveQueries } from '../../../common/utils/QueryUtils';
@@ -95,12 +95,24 @@ const withDataSource = (ui: React.ReactNode, dataSourceId = 'default') => (
   </MemoryRouter>
 );
 
+// The query string of the route, as the page last left it.
+const routerLocation = { search: '' };
+const LocationProbe = () => (
+  <Route
+    render={({ location }) => {
+      routerLocation.search = location.search;
+      return null;
+    }}
+  />
+);
+
 const inflightPage = (
   core: CoreStart,
   dataSource: { id: string; label?: string } = { id: 'default' },
   initialEntries?: string[]
 ) => (
   <MemoryRouter initialEntries={initialEntries}>
+    <LocationProbe />
     <DataSourceContext.Provider value={{ dataSource, setDataSource: jest.fn() }}>
       <InflightQueries
         core={core}
@@ -150,6 +162,7 @@ const renderWithDataSourcePicker = (
     }>({ id: sourceIds[0], label: sourceIds[0] });
     return (
       <MemoryRouter initialEntries={initialEntries}>
+        <LocationProbe />
         <DataSourceContext.Provider value={{ dataSource, setDataSource }}>
           <InflightQueries
             core={core}
@@ -250,6 +263,7 @@ beforeEach(() => {
   localStorage.clear();
   // Reset useLocation mock to default
   (useLocation as jest.Mock).mockReturnValue({ search: '' });
+  routerLocation.search = '';
   // Mock version utilities - default to 3.7.0 for full feature support
   (getVersionOnce as jest.MockedFunction<typeof getVersionOnce>).mockResolvedValue('3.7.0');
   (isVersion33OrHigher as jest.MockedFunction<typeof isVersion33OrHigher>).mockReturnValue(true);
@@ -607,7 +621,7 @@ describe('InflightQueries', () => {
       return { version, firstRequest };
     };
 
-    // Uses the router's own location, so the page drops the group from the URL right after landing.
+    // Uses the router's own location, so the page sees the route changes it makes.
     const followRouterLocation = () =>
       (useLocation as jest.Mock).mockImplementation(
         jest.requireActual('react-router-dom').useLocation
@@ -677,21 +691,35 @@ describe('InflightQueries', () => {
       expect(retrieveLiveQueries).toHaveBeenCalledTimes(1);
     });
 
-    it('keeps the workload group of a WLM View link until the first poll', async () => {
+    it('keeps the workload group of a WLM View link across polls', async () => {
       followRouterLocation();
-      mockLiveQueries(finishedQueriesPayload);
+      mockLiveQueries({
+        ok: true,
+        response: {
+          live_queries: [],
+          finished_queries: [
+            {
+              ...finishedQueriesPayload.response.finished_queries[0],
+              wlm_group_id: 'ANALYTICS_WORKLOAD_GROUP',
+            },
+          ],
+        },
+      });
       const { version, firstRequest } = await renderWithPendingVersion(makeCore(), [WLM_VIEW_LINK]);
       await settle(() => version.resolve('3.7.0'));
       await settle(() => firstRequest.resolve({ ok: true, response: { live_queries: [] } }));
       await waitFor(() => expect(screen.getAllByText('finished-1').length).toBeGreaterThan(0));
 
-      // The follow-up keeps the group, and the first poll shows all groups again.
-      await advanceTimers(30_000);
+      // The follow-up and the polls keep the group, which stays in the URL.
+      await advanceTimers(DEFAULT_REFRESH_INTERVAL + 100);
+      await advanceTimers(DEFAULT_REFRESH_INTERVAL);
       expect(liveQueryRequests()).toEqual([
         ['default', 'ANALYTICS_WORKLOAD_GROUP', false],
         ['default', 'ANALYTICS_WORKLOAD_GROUP', true],
-        ['default', undefined, true],
+        ['default', 'ANALYTICS_WORKLOAD_GROUP', true],
+        ['default', 'ANALYTICS_WORKLOAD_GROUP', true],
       ]);
+      expect(routerLocation.search).toBe('?wlmGroupId=ANALYTICS_WORKLOAD_GROUP');
     });
 
     it.each([
@@ -711,34 +739,53 @@ describe('InflightQueries', () => {
             target: { value: '60000' },
           }),
       ],
-    ])(
-      'shows all workload groups again after %s before the first poll',
-      async (_action, userAction) => {
-        followRouterLocation();
-        mockLiveQueries({ ok: true, response: { live_queries: [] } });
-        render(inflightPage(makeCore(), undefined, [WLM_VIEW_LINK]));
-        // The landing fetches keep the group.
-        await waitFor(() =>
-          expect(liveQueryRequests().pop()).toEqual(['default', 'ANALYTICS_WORKLOAD_GROUP', true])
-        );
-        await advanceTimers(100);
-        const landingRequests = liveQueryRequests().length;
+    ])('keeps the workload group of a WLM View link after %s', async (_action, userAction) => {
+      followRouterLocation();
+      mockLiveQueries({ ok: true, response: { live_queries: [] } });
+      render(inflightPage(makeCore(), undefined, [WLM_VIEW_LINK]));
+      // The landing fetches keep the group.
+      await waitFor(() =>
+        expect(liveQueryRequests().pop()).toEqual(['default', 'ANALYTICS_WORKLOAD_GROUP', true])
+      );
+      await advanceTimers(100);
+      const landingRequests = liveQueryRequests().length;
 
-        userAction();
-        await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(landingRequests + 1));
-        expect(liveQueryRequests()[landingRequests][1]).toBeUndefined();
-      }
-    );
+      userAction();
+      await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(landingRequests + 1));
+      expect(liveQueryRequests()[landingRequests][1]).toBe('ANALYTICS_WORKLOAD_GROUP');
+    });
 
-    it('does not filter another data source by the workload group of a WLM View link', async () => {
+    // The View links of the WLM page name the data source too.
+    const WLM_VIEW_LINK_WITH_SOURCE = `${WLM_VIEW_LINK}&dataSourceId=source-a`;
+
+    it('removes only the workload group from the URL when its filter is removed', async () => {
+      followRouterLocation();
+      mockLiveQueries({ ok: true, response: { live_queries: [] } });
+      render(inflightPage(makeCore(), { id: 'source-a' }, [WLM_VIEW_LINK_WITH_SOURCE]));
+      await waitFor(() =>
+        expect(liveQueryRequests().pop()).toEqual(['source-a', 'ANALYTICS_WORKLOAD_GROUP', true])
+      );
+      // Group names have not loaded, so the filter shows the group id.
+      expect(getBySubj('live-queries-wlm-group-filter')).toHaveTextContent(
+        'WLM group: ANALYTICS_WORKLOAD_GROUP'
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Remove WLM group filter' }));
+      await waitFor(() => expect(liveQueryRequests().pop()).toEqual(['source-a', undefined, true]));
+      expect(routerLocation.search).toBe('?dataSourceId=source-a');
+      expect(getBySubj('live-queries-wlm-group-filter')).toBeNull();
+    });
+
+    it('clears the workload group of a WLM View link when the data source changes', async () => {
       followRouterLocation();
       mockLiveQueries({ ok: true, response: { live_queries: [] } });
       renderWithDataSourcePicker(makeCore(), ['source-a', 'source-b'], {
-        initialEntries: [WLM_VIEW_LINK],
+        initialEntries: [WLM_VIEW_LINK_WITH_SOURCE],
       });
       await waitFor(() =>
         expect(liveQueryRequests()).toContainEqual(['source-a', 'ANALYTICS_WORKLOAD_GROUP', true])
       );
+      expect(getBySubj('live-queries-wlm-group-filter')).not.toBeNull();
 
       // Workload group ids belong to one cluster.
       fireEvent.click(screen.getByRole('button', { name: 'Select source-b' }));
@@ -750,6 +797,22 @@ describe('InflightQueries', () => {
         'ANALYTICS_WORKLOAD_GROUP',
         expect.anything(),
       ]);
+      expect(routerLocation.search).toBe('?dataSourceId=source-a');
+      expect(getBySubj('live-queries-wlm-group-filter')).toBeNull();
+    });
+
+    it('ignores the workload group of a WLM View link that names another data source', async () => {
+      // Browser Back can return to the link after the data source was switched on another page.
+      followRouterLocation();
+      mockLiveQueries({ ok: true, response: { live_queries: [] } });
+      render(inflightPage(makeCore(), { id: 'source-b' }, [WLM_VIEW_LINK_WITH_SOURCE]));
+      await waitFor(() =>
+        expect(liveQueryRequests()).toContainEqual(['source-b', undefined, true])
+      );
+      expect(liveQueryRequests().map(([, groupId]) => groupId)).not.toContain(
+        'ANALYTICS_WORKLOAD_GROUP'
+      );
+      expect(getBySubj('live-queries-wlm-group-filter')).toBeNull();
     });
   });
 
@@ -1033,6 +1096,94 @@ describe('InflightQueries', () => {
       },
       { timeout: 5000 }
     );
+  });
+
+  it('shows workload group names in the WLM Group column and the group filter as soon as they load', async () => {
+    const core = makeCore();
+    const navigateToApp = jest.fn();
+    Object.assign(core, { application: { navigateToApp } });
+    let workloadGroupCalls = 0;
+    (core.http.get as jest.Mock).mockImplementation((url: string) => {
+      if (url === '/api/_wlm/workload_group') {
+        workloadGroupCalls += 1;
+        return Promise.resolve({ workload_groups: [{ _id: 'group-id-1', name: 'analytics' }] });
+      }
+      if (url === '/api/_wlm/stats') {
+        return Promise.resolve({ node1: { workload_groups: { 'group-id-1': {} } } });
+      }
+      return Promise.resolve({});
+    });
+    const [liveQuery] = rowsFor('live-task:1').response!.live_queries;
+    const payload = {
+      ok: true,
+      response: { live_queries: [{ ...liveQuery, wlm_group_id: 'group-id-1' }] },
+    };
+    // The first group call detects WLM and the second loads the names. Only the fetch that loads
+    // the names fills the rows, and later requests stay open, as the next poll is 30 s away.
+    let namesFetched = false;
+    (retrieveLiveQueries as jest.Mock).mockImplementation(() => {
+      if (workloadGroupCalls < 2) return Promise.resolve(payload);
+      if (namesFetched) return new Promise(() => undefined);
+      namesFetched = true;
+      return Promise.resolve(payload);
+    });
+    // The page is opened from a View link of the WLM page.
+    (useLocation as jest.Mock).mockReturnValue({ search: '?wlmGroupId=group-id-1' });
+    render(inflightPage(core));
+
+    await screen.findByRole('button', { name: 'analytics' });
+    expect(screen.queryByText('group-id-1')).not.toBeInTheDocument();
+    expect(getBySubj('live-queries-wlm-group-filter')).toHaveTextContent('WLM group: analytics');
+    // The rows carry the name too, so the search bar finds it before the next poll.
+    fireEvent.change(screen.getByLabelText('Dynamic search bar'), {
+      target: { value: 'wlm_group = analytics' },
+    });
+    const table = within(screen.getByRole('table'));
+    await waitFor(() => expect(table.getByText('live-task:1')).toBeInTheDocument());
+
+    // The WLM details page looks the group up by its name.
+    fireEvent.click(table.getByRole('button', { name: 'analytics' }));
+    expect(navigateToApp).toHaveBeenCalledWith('workloadManagement', {
+      path: '#/wlm-details?name=analytics&dataSourceId=default',
+    });
+  });
+
+  it('shows workload group names when WLM is detected during a fetch', async () => {
+    const core = makeCore();
+    const detection = createDeferred<unknown>();
+    let workloadGroupCalls = 0;
+    (core.http.get as jest.Mock).mockImplementation((url: string) => {
+      if (url === '/api/_wlm/workload_group') {
+        // The first call detects WLM, and later ones load the group names.
+        workloadGroupCalls += 1;
+        return workloadGroupCalls === 1
+          ? detection.promise
+          : Promise.resolve({ workload_groups: [{ _id: 'group-id-1', name: 'analytics' }] });
+      }
+      if (url === '/api/_wlm/stats') {
+        return Promise.resolve({ node1: { workload_groups: { 'group-id-1': {} } } });
+      }
+      return Promise.resolve({});
+    });
+    const [liveQuery] = rowsFor('live-task:1').response!.live_queries;
+    const payload: LiveSearchQueryResponse = {
+      ok: true,
+      response: { live_queries: [{ ...liveQuery, wlm_group_id: 'group-id-1' }] },
+    };
+    mockLiveQueries(payload);
+    const versionFetch = createDeferred<LiveSearchQueryResponse>();
+    (retrieveLiveQueries as jest.Mock)
+      .mockResolvedValueOnce(payload)
+      .mockReturnValueOnce(versionFetch.promise);
+    render(inflightPage(core));
+    // The fetch that follows the version check is still running when WLM is detected.
+    await waitFor(() => expect(retrieveLiveQueries).toHaveBeenCalledTimes(2));
+    await settle(() => detection.resolve({ workload_groups: [] }));
+    await settle(() => versionFetch.resolve(payload));
+
+    // The names load without waiting for the next poll.
+    await screen.findByRole('button', { name: 'analytics' });
+    expect(screen.queryByText('group-id-1')).not.toBeInTheDocument();
   });
 
   it('handles WLM stats API error gracefully', async () => {
@@ -3099,6 +3250,75 @@ describe('InflightQueries - live and finished row normalization', () => {
     // The cancelled finished query plus the cancelled live one.
     expect(countOf('Total cancellations')).toBe('2');
     expect(countOf('Total failures')).toBe('2');
+  });
+
+  it('lists and counts only the finished queries of the workload group', async () => {
+    (useLocation as jest.Mock).mockReturnValue({ search: '?wlmGroupId=group-a' });
+    // A PPL query has no group of its own. Its searches name theirs.
+    const finishedPpl = (id: string, wlmGroupId: string) => ({
+      id,
+      node_id: 'node1',
+      status: 'completed',
+      query_source: 'PPL',
+      query_text: 'source=logs',
+      measurements,
+      child_searches: {
+        count: 1,
+        searches: [{ timestamp: 1640995200000, wlm_group_id: wlmGroupId }],
+      },
+    });
+    mockLiveQueries({
+      ok: true,
+      response: {
+        // The backend returns the running queries of the group only.
+        live_queries: [
+          {
+            id: 'live-cancelled:1',
+            timestamp: 1640995200000,
+            node_id: 'node1',
+            description: 'indices[logs], search_type[QUERY_THEN_FETCH]',
+            measurements,
+            is_cancelled: true,
+            wlm_group_id: 'group-a',
+          },
+        ],
+        finished_queries: [
+          { id: 'finished-completed:2', status: 'completed', wlm_group_id: 'group-a' },
+          { id: 'finished-failed:3', status: 'failed', wlm_group_id: 'group-a' },
+          { id: 'finished-cancelled:4', status: 'cancelled', wlm_group_id: 'group-b' },
+          { id: 'finished-completed:5', status: 'completed', wlm_group_id: 'group-b' },
+          { id: 'finished-completed:6', status: 'completed' },
+          finishedPpl('finished-ppl:7', 'group-a'),
+          finishedPpl('finished-ppl:8', 'group-b'),
+        ].map((q) => ({
+          timestamp: 1640995200000,
+          node_id: 'node1',
+          measurements,
+          task_resource_usages: [],
+          ...q,
+        })),
+      },
+    });
+    renderPage();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+
+    await waitFor(() => {
+      expect(getMainTable().querySelectorAll('tbody tr')).toHaveLength(4);
+    });
+    const tableText = getMainTable().textContent;
+    ['live-cancelled:1', 'finished-completed:2', 'finished-failed:3', 'finished-ppl:7'].forEach(
+      (id) => expect(tableText).toContain(id)
+    );
+
+    const countOf = (label: string) =>
+      screen.getByText(label).closest('.euiPanel')?.querySelector('h2')?.textContent;
+    expect(countOf('Total completions')).toBe('2');
+    // The cancelled live query. The cancelled finished one ran in another group.
+    expect(countOf('Total cancellations')).toBe('1');
+    expect(countOf('Total failures')).toBe('1');
   });
 
   it('matches a search type or index picked with spaces from the search bar', async () => {

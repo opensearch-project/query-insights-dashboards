@@ -87,6 +87,7 @@ import { getSecurityPluginStatus, SecurityPluginStatus } from '../../utils/datas
 import { QUERY_SOURCE_BADGE_COLORS } from '../../utils/live-query-utils';
 import { isDslQuery } from '../../utils/query-formatter-utils';
 import { QueryInsightsAccessDenied } from '../../components/QueryInsightsAccessDenied';
+import { withoutSearchParam } from '../../utils/url-utils';
 
 // --- constants for field names and defaults ---
 const TIMESTAMP_FIELD = 'timestamp';
@@ -225,13 +226,18 @@ const QueryInsights = ({
     return wlmId ? `table-${wlmId}` : 'table-default';
   }, [location.search]);
 
-  // Clean URL after extracting wlmGroupId
+  // Clean URL after extracting wlmGroupId. Only the group is removed, so other params such as a
+  // data source stay.
   useEffect(() => {
     const urlSearchParams = new URLSearchParams(location.search);
     if (urlSearchParams.get('wlmGroupId')) {
-      history.replace(location.pathname);
+      history.replace({
+        pathname: location.pathname,
+        search: withoutSearchParam(location.search, 'wlmGroupId'),
+        hash: location.hash,
+      });
     }
-  }, [location.search, history, location.pathname]);
+  }, [location.search, history, location.pathname, location.hash]);
 
   // --- Column visibility definitions ---
   const columnDefs = useMemo<ColumnDef[]>(() => {

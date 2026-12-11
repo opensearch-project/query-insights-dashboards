@@ -90,6 +90,7 @@ import {
 } from '../../utils/live-query-utils';
 import { QueryInsightsAccessDenied } from '../../components/QueryInsightsAccessDenied';
 import { isForbiddenError } from '../../../common/utils/ErrorUtils';
+import { withoutSearchParam } from '../../utils/url-utils';
 
 type LiveQueryRaw = NonNullable<LiveSearchQueryResponse['response']>['live_queries'][number];
 
@@ -206,14 +207,22 @@ export const InflightQueries = ({
 
   const location = useLocation();
   const history = useHistory();
-  const urlSearchParams = new URLSearchParams(location.search);
-  const initialWlmGroup = urlSearchParams.get(WLM_GROUP_ID_PARAM) || '';
-
-  const wlmGroupId = initialWlmGroup !== '' ? initialWlmGroup : undefined;
-  // The URL cleanup below drops the group of a WLM 'View' link right after landing. Requests keep
-  // it until the first poll, so follow-up fetches do not replace the group's view sooner. Fetches
-  // the user starts show all groups, as the first poll does.
-  const landingWlmGroupId = useRef(wlmGroupId);
+  // The group from a WLM 'View' link stays in the route until it is cleared. It applies only to
+  // the data source the link named, so going back after a data source switch does not filter.
+  const routeParams = new URLSearchParams(location.search);
+  const linkDataSourceId = routeParams.get('dataSourceId');
+  const wlmGroupId =
+    linkDataSourceId === null || linkDataSourceId === dataSourceId
+      ? routeParams.get(WLM_GROUP_ID_PARAM) || undefined
+      : undefined;
+  // Removes only the group from the route. Other params, such as a data source, stay.
+  const clearWlmGroupFilter = useCallback(() => {
+    const { pathname, search, hash } = history.location;
+    const nextSearch = withoutSearchParam(search, WLM_GROUP_ID_PARAM);
+    if (nextSearch !== search) {
+      history.replace({ pathname, search: nextSearch, hash });
+    }
+  }, [history]);
   const wlmIdToNameMap = React.useMemo(
     () => Object.fromEntries(wlmGroupOptions.map((g) => [g.id, g.name])),
     [wlmGroupOptions]
@@ -329,14 +338,6 @@ export const InflightQueries = ({
     };
   }, [core.http, dataSourceId]);
 
-  // Clean URL after extracting wlmGroupId
-  useEffect(() => {
-    const urlParams = new URLSearchParams(location.search);
-    if (urlParams.get(WLM_GROUP_ID_PARAM)) {
-      history.replace(location.pathname);
-    }
-  }, [location.search, history, location.pathname]);
-
   const [finishedQueryStats, setFinishedQueryStats] = useState<{
     total_completions: number;
     total_cancellations: number;
@@ -437,7 +438,7 @@ export const InflightQueries = ({
       JSON.stringify(current) === JSON.stringify(options) ? current : options
     );
     return idToNameMap;
-  }, [core.http, dataSourceId, wlmGroupId, queryInsightWlmNavigationSupported]);
+  }, [core.http, dataSourceId, wlmAvailable, queryInsightWlmNavigationSupported]);
 
   const liveQueries = query?.response?.live_queries ?? [];
 
@@ -475,7 +476,7 @@ export const InflightQueries = ({
         retrieved = await retrieveLiveQueries(
           core,
           requestDataSourceId,
-          wlmGroupId ?? landingWlmGroupId.current,
+          wlmGroupId,
           requestFinishedQueries
         );
       } catch (error) {
@@ -583,8 +584,17 @@ export const InflightQueries = ({
 
         setQuery({ ...retrieved, response: { live_queries: parsed } });
 
-        // Merge finished queries if available
-        const finishedQueries = (retrieved.response as any).finished_queries || [];
+        // Merge finished queries if available. The backend applies the group to running queries
+        // only, so finished ones are filtered here. The backend keeps only the 100 slowest
+        // finished queries of the cluster, so a group can show fewer than it ran. A PPL query has
+        // no group of its own and is kept when one of its searches ran in the group, as while it
+        // was running.
+        const finishedQueries = ((retrieved.response as any).finished_queries || []).filter(
+          (fq: any) =>
+            wlmGroupId === undefined ||
+            fq.wlm_group_id === wlmGroupId ||
+            (fq.child_searches?.searches ?? []).some((s: any) => s?.wlm_group_id === wlmGroupId)
+        );
         if (showFinishedQueries && finishedQueries.length > 0) {
           let completions = 0;
           let cancellations = 0;
@@ -707,10 +717,12 @@ export const InflightQueries = ({
 
   const fetchLiveQueriesSafe = useCallback(async () => {
     const sourceId = dataSourceId;
+    // WLM detection decides whether the group names load, so it is part of the request.
     const requestKey = JSON.stringify([
-      wlmGroupId ?? landingWlmGroupId.current,
+      wlmGroupId,
       requestFinishedQueries,
       queryInsightWlmNavigationSupported,
+      wlmAvailable,
     ]);
     if (activeFetch.current?.sourceId === sourceId) {
       // Polls and re-renders repeat the in-flight request, so drop them. A call that asks for
@@ -755,6 +767,7 @@ export const InflightQueries = ({
     fetchActiveWlmGroups,
     fetchLiveQueries,
     queryInsightWlmNavigationSupported,
+    wlmAvailable,
     wlmGroupId,
     requestFinishedQueries,
   ]);
@@ -766,7 +779,6 @@ export const InflightQueries = ({
 
     if (!autoRefreshEnabled) return;
     const interval = setInterval(() => {
-      landingWlmGroupId.current = undefined;
       void fetchLiveQueriesSafe();
     }, refreshInterval);
 
@@ -1076,7 +1088,7 @@ export const InflightQueries = ({
         }
         invalidatePendingLiveQueryResponses();
         // Workload group ids belong to one cluster, so another source is not filtered by them.
-        landingWlmGroupId.current = undefined;
+        clearWlmGroupFilter();
         setAccessDenied(false);
         setFinishedQueriesDeniedDataSourceId(undefined);
         setSelectedItems([]);
@@ -1143,7 +1155,6 @@ export const InflightQueries = ({
                   onChange={(e) => {
                     // Toggling asks for finished queries again, in case access was granted.
                     setFinishedQueriesDeniedDataSourceId(undefined);
-                    landingWlmGroupId.current = undefined;
                     setShowFinishedQueries(e.target.checked);
                   }}
                   data-test-subj="live-queries-show-finished-toggle"
@@ -1154,20 +1165,14 @@ export const InflightQueries = ({
               <EuiSwitch
                 label={<span style={{ fontSize: '16px' }}>Auto-refresh</span>}
                 checked={autoRefreshEnabled}
-                onChange={(e) => {
-                  landingWlmGroupId.current = undefined;
-                  setAutoRefreshEnabled(e.target.checked);
-                }}
+                onChange={(e) => setAutoRefreshEnabled(e.target.checked)}
                 data-test-subj="live-queries-autorefresh-toggle"
               />
             </EuiFlexItem>
             <EuiFlexItem grow={false}>
               <EuiSelect
                 value={String(refreshInterval)}
-                onChange={(e) => {
-                  landingWlmGroupId.current = undefined;
-                  setRefreshInterval(parseInt(e.target.value, 10));
-                }}
+                onChange={(e) => setRefreshInterval(parseInt(e.target.value, 10))}
                 options={REFRESH_INTERVAL_OPTIONS}
                 disabled={!autoRefreshEnabled}
                 data-test-subj="live-queries-refresh-interval"
@@ -1178,7 +1183,6 @@ export const InflightQueries = ({
               <EuiButton
                 iconType="refresh"
                 onClick={async () => {
-                  landingWlmGroupId.current = undefined;
                   await fetchLiveQueriesSafe();
                 }}
                 data-test-subj="live-queries-refresh-button"
@@ -1190,6 +1194,22 @@ export const InflightQueries = ({
         </EuiFlexItem>
       </EuiFlexGroup>
       <EuiSpacer size="m" />
+      {/* The group scopes the stats as well as the table, so it is shown above both. */}
+      {wlmGroupId !== undefined && (
+        <>
+          <EuiBadge
+            color="hollow"
+            iconType="cross"
+            iconSide="right"
+            iconOnClick={clearWlmGroupFilter}
+            iconOnClickAriaLabel="Remove WLM group filter"
+            data-test-subj="live-queries-wlm-group-filter"
+          >
+            WLM group: {wlmIdToNameMap[wlmGroupId] ?? wlmGroupId}
+          </EuiBadge>
+          <EuiSpacer size="m" />
+        </>
+      )}
       {taskDetailSupported && showFinishedQueries && finishedQueriesDenied && (
         <>
           {/* eslint-disable-next-line @elastic/eui/callout-announce-on-mount -- not an OUI prop */}
